@@ -1077,7 +1077,7 @@ stage_tools() {
         updated-plan|updated-plan-investigate|derive-brief)
             fallback="Read,Glob,Grep,Write,Edit" ;;
         # Fixes a contradiction in the assembled plan with a targeted edit instead of reporting and stopping.
-        project-plan-stage-duties)
+        project-plan-stage-duties|plan-check-repair-*)
             fallback="Read,Glob,Grep,Write,Edit" ;;
         # The preview is one hand-written file: with Bash it scaffolds and installs, with Edit and
         # Glob it explores, and each of those is minutes of a stage that exists to be quick.

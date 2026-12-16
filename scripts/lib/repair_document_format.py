@@ -220,6 +220,64 @@ def _fence_verification_commands(text):
         'fenced the Verification commands written as shell prompt lines'
 
 
+_IMPL_HEADING = re.compile(
+    r'^(#{1,6})[ \t]+(?:\d+[.)][ \t]+)?Implementation[ \t]+(?:order|sequence|steps|plan)[ \t]*$',
+    re.M | re.I)
+
+
+def _normalize_implementation_table(text):
+    """Convert a Markdown table (`| Step | Owns | Depends on |`) under Implementation order
+    into canonical numbered `N. Title — Owns: ... — Depends on: ...` lines that plan_steps parses."""
+    match = _IMPL_HEADING.search(text)
+    if not match:
+        return text, None
+    level = len(match.group(1))
+    following = re.compile(r'^#{1,%d}[ \t]+\S' % level, re.M).search(text, match.end())
+    end = following.start() if following else len(text)
+    body = text[match.end():end]
+    lines = body.splitlines()
+    for idx in range(len(lines) - 2):
+        hdr = lines[idx].strip()
+        sep = lines[idx + 1].strip()
+        if not (hdr.startswith('|') and sep.startswith('|') and re.fullmatch(r'\|?[\s:|-]+\|?', sep) and '-' in sep):
+            continue
+        cols = [c.strip().lower() for c in hdr.strip('|').split('|')]
+        owns_col = next((i for i, c in enumerate(cols) if 'own' in c), None)
+        step_col = next((i for i, c in enumerate(cols) if 'step' in c or 'task' in c or 'phase' in c), 0)
+        dep_col = next((i for i, c in enumerate(cols) if 'depend' in c), None)
+        if owns_col is None or owns_col == step_col:
+            continue
+        table_end = idx + 2
+        items = []
+        while table_end < len(lines) and lines[table_end].strip().startswith('|'):
+            cells = [c.strip() for c in lines[table_end].strip().strip('|').split('|')]
+            table_end += 1
+            if len(cells) <= max(step_col, owns_col):
+                continue
+            step_raw = cells[step_col]
+            owns_raw = cells[owns_col]
+            dep_raw = cells[dep_col] if dep_col is not None and dep_col < len(cells) else ''
+            num_m = re.match(r'^(?:Step\s+)?(\d+)[.):\s-]*(.*)$', step_raw, re.I)
+            if num_m:
+                num, title = num_m.group(1), num_m.group(2).strip() or ('Step ' + num_m.group(1))
+            else:
+                num, title = str(len(items) + 1), step_raw or ('Step %d' % (len(items) + 1))
+            line_out = '%s. %s' % (num, title)
+            if owns_raw and owns_raw not in ('—', '-', 'none', 'None', 'N/A'):
+                line_out += ' — Owns: ' + owns_raw
+            if dep_raw and dep_raw not in ('—', '-', 'none', 'None', 'N/A'):
+                line_out += ' — Depends on: ' + dep_raw
+            items.append(line_out)
+        if not items:
+            continue
+        new_body = '\n'.join(lines[:idx] + items + lines[table_end:])
+        if body.endswith('\n') and not new_body.endswith('\n'):
+            new_body += '\n'
+        return text[:match.end()] + new_body + text[end:], \
+            'converted Implementation order table (%d steps) to canonical Owns list' % len(items)
+    return text, None
+
+
 # file -> the repairs that are safe for it.
 _RULES = {
     'ADVERSARIAL_REVIEW.md': (_strip_preamble, _promote_assessment),
@@ -228,8 +286,8 @@ _RULES = {
     'MANUAL_CHECKLIST.md': (_strip_preamble,),
     'VERIFICATION_REPORT.md': (_strip_preamble,),
     'PREFLIGHT_REPORT.md': (_strip_preamble,),
-    'PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands),
-    'UPDATED_PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands),
+    'PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'UPDATED_PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
 }
 
 

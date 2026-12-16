@@ -697,7 +697,16 @@ def _coerce_for_schema(value, schema, field=''):
 
 
 def _normalize_packet_for_schema(value, schema):
-    return _coerce_for_schema(_normalize_sections_structure(value), schema)
+    norm = _normalize_sections_structure(value)
+    if isinstance(norm, dict) and isinstance(norm.get('sections'), list) and len(norm['sections']) == 1 and isinstance(schema, dict):
+        sec_props = (((schema.get('properties') or {}).get('sections') or {}).get('items') or {}).get('properties') or {}
+        heading_enum = (sec_props.get('heading') or {}).get('enum')
+        if isinstance(heading_enum, list) and len(heading_enum) == 1 and isinstance(norm['sections'][0], dict):
+            sec0 = dict(norm['sections'][0])
+            if sec0.get('heading') != heading_enum[0]:
+                sec0['heading'] = heading_enum[0]
+                norm = dict(norm, sections=[sec0])
+    return _coerce_for_schema(norm, schema)
 
 
 def answer_already_given(text, schema):

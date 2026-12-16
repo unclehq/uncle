@@ -1787,9 +1787,11 @@ open(dest, "w").write(text)
 plan_check_tree_snapshot() {
     python3 -I -c '
 import hashlib, os, sys
-skip = os.path.realpath(sys.argv[1]); state = os.path.realpath(sys.argv[2]); root = "."
+skip = os.path.realpath(sys.argv[1]); state = os.path.realpath(sys.argv[2])
+perf = os.path.realpath(os.path.join(".uncle", "self-hosted-performance"))
+root = "."
 for d, dirs, files in os.walk(root):
-    dirs[:] = sorted(x for x in dirs if x not in (".git", "node_modules") and os.path.realpath(os.path.join(d, x)) != state)
+    dirs[:] = sorted(x for x in dirs if x not in (".git", "node_modules") and os.path.realpath(os.path.join(d, x)) not in (state, perf))
     for f in sorted(files):
         p = os.path.join(d, f)
         if os.path.realpath(p) == skip: continue

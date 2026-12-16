@@ -44,6 +44,9 @@ derive_module_interfaces() {
     # with it -- only the validity check below decides whether it worked.
     ( UNCLE_WORKER_PACKET_PATH="$canonical" run_claude "$prompt" module-interfaces ) \
         > "$LOG_DIR/module-interfaces.log" 2>&1 || true
+    if [[ ! -s "$canonical" ]]; then
+        python3 -B "$ROOT/scripts/lib/structured_output.py" recover "$LOG_DIR/module-interfaces.jsonl" "$canonical" 2>/dev/null || true
+    fi
     if [[ ! -s "$canonical" ]] \
             || ! python3 -B "$ROOT/scripts/lib/module_interfaces.py" --validate-json "$canonical" 2>"$directory/error.txt"; then
         echo "Module interfaces could not be derived; parallel steps will run without a shared contract. See $LOG_DIR/module-interfaces.log." >&2

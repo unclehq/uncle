@@ -322,7 +322,7 @@ def config_stage(stage, values):
         return 'manual-checklist'
     if stage == 'test-review-investigate':
         return 'test-review'
-    if stage == 'updated-plan-investigate':
+    if stage in ('updated-plan-investigate', 'plan-check-repair-updated-plan'):
         return 'updated-plan'
     if stage == 'adversarial-review-investigate':
         return 'adversarial-review'
@@ -330,7 +330,7 @@ def config_stage(stage, values):
         return 'manual-checklist'
     if stage == 'final-audit-investigate':
         return 'final-audit'
-    if stage in ('project-plan-investigate', 'project-plan-stage-duties') or stage.startswith('project-plan-section-'):
+    if stage in ('project-plan-investigate', 'project-plan-stage-duties', 'plan-check-repair-project-plan') or stage.startswith('project-plan-section-'):
         return 'project-plan'
     if stage == 'change-plan-stage-duties':
         return 'change-plan'     # the change-request counterpart resolves the planner's own profile
@@ -1234,6 +1234,13 @@ def _run_http_agent(side, values, prompt, root, allow_shell=True, usage=None, sc
     request, policy, schema, name, limit, seconds = _http_setup(side, values, prompt, root, allow_shell, schema_kind,
                                                                 protected, require_dispositions)
     turns = int(turns or values.get('max_turns') or 80)
+    stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
+    if side == 'reviewer' and stage_name.startswith('test-review-worker-') and stage_name.endswith('-investigate'):
+        turns = min(turns, 6)
+    elif side == 'reviewer' and stage_name == 'manual-checklist-review-worker-reconcile':
+        turns = min(turns, 10)
+    elif stage_name.startswith('execute-checklist-worker-'):
+        turns = min(turns, 2)
     if os.environ.get('UNCLE_STEERING') != '1' or side == 'reviewer':
         return run_agent(values, request, policy, limit, turns=turns, usage=usage, final_schema=schema, final_name=name,
                          read_cache=read_cache, seconds=seconds, side=side)
@@ -1343,7 +1350,17 @@ def validate_investigation(document, text):
     exports and validates the adopted file through its ordinary handoff.
     """
     if document in ('PROJECT_PLAN.md', 'UPDATED_PROJECT_PLAN.md'):
-        return validate_plan(text, protected=document == 'UPDATED_PROJECT_PLAN.md')
+        import repair_document_format
+        import plan_steps
+        repaired, _ = repair_document_format.repair_text(document, text)
+        validate_plan(repaired, protected=document == 'UPDATED_PROJECT_PLAN.md')
+        if re.search(r'^#{1,6}\s+(?:\d+[.)]\s+)?Implementation\s+(?:order|sequence|steps|plan)\b', repaired, re.M | re.I):
+            steps = plan_steps.extract(repaired)
+            if not steps or not any(step.get('owns') for step in steps):
+                raise ValueError('Plan requires numbered implementation steps with explicit `Owns: ...` file lists '
+                                 '(for example: 1. Scaffold — Owns: `package.json`, `vite.config.js`) '
+                                 'under `## Implementation order` covering every planned and protected file')
+        return repaired
     if document in ('IMPLEMENTATION_NOTES.md', 'REPAIR_NOTES.md'):
         # These handoffs are preserved as Markdown fragments by the driver.
         # Use their explicit section contract for both tool writes and capture;
@@ -1437,8 +1454,12 @@ def reviewer_packet(response, output):
     except json.JSONDecodeError as error:
         raise InvalidReviewerDocument('Reviewer response is not valid JSON for %s: %s' % (Path(output).name, error))
     if (not isinstance(payload, dict) or payload.get('schema') != 'uncle.artifact/v1'
-            or not str(payload.get('kind', '')).endswith('-worker-packet')):
+            or not str(payload.get('kind', '')).endswith(('-worker-packet', '-reconcile-packet'))):
         raise InvalidReviewerDocument('Reviewer response is not a worker packet for %s' % Path(output).name)
+    if payload.get('kind') == 'manual-checklist-reconcile-packet':
+        if any(not isinstance(payload.get(k), list) for k in ('drop', 'modify', 'add')):
+            raise InvalidReviewerDocument('Reviewer manual-checklist reconcile packet requires drop/modify/add arrays for %s' % Path(output).name)
+        return json.dumps(payload, indent=2, sort_keys=True) + '\n'
     if payload.get('kind') == 'test-review-worker-packet':
         rows = payload.get('rows')
         if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get('id'), str) or not isinstance(row.get('status'), str) or not isinstance(row.get('evidence'), str) for row in rows):
@@ -2469,15 +2490,23 @@ def _main(side, args):
                 if delivery:
                     path = Path(delivery)
                     if not path.is_file() or path.is_symlink():
-                        raise InvalidReviewerDocument(
-                            'Reviewer did not write required canonical JSON delivery: ' + delivery)
-                    document = path.read_text(encoding='utf-8')
-                    if Path(output).suffix == '.json':
-                        document = (reviewer_packet(document, output)
-                                    if reviewer_expects_worker_packet(stage, output)
-                                    else reviewer_json_artifact(document, output))
+                        if Path(output).suffix == '.json' and is_json_response(text):
+                            document = (reviewer_packet(text, output)
+                                        if reviewer_expects_worker_packet(stage, output)
+                                        else reviewer_json_artifact(text, output))
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text(document, encoding='utf-8')
+                        else:
+                            raise InvalidReviewerDocument(
+                                'Reviewer did not write required canonical JSON delivery: ' + delivery)
                     else:
-                        raise InvalidReviewerDocument('file-backed reviewer delivery requires a JSON output path')
+                        document = path.read_text(encoding='utf-8')
+                        if Path(output).suffix == '.json':
+                            document = (reviewer_packet(document, output)
+                                        if reviewer_expects_worker_packet(stage, output)
+                                        else reviewer_json_artifact(document, output))
+                        else:
+                            raise InvalidReviewerDocument('file-backed reviewer delivery requires a JSON output path')
                 elif Path(output).suffix == '.json':
                     document = (reviewer_packet(text, output)
                                 if reviewer_expects_worker_packet(stage, output)

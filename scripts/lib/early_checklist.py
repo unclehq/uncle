@@ -26,6 +26,7 @@ exit:  plan exits 3 when nothing is reusable; changed exits 3 when no row change
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -72,17 +73,21 @@ def failures(workers):
 def manifest(checklist, workers, app_fingerprint):
     """What the early execution covered: each row's key, which rows passed, and the application it ran against."""
     passed = sorted(r['id'] for r in results(workers) if r.get('status') == 'PASS')
+    failed = sorted(r['id'] for r in results(workers) if r.get('status') == 'FAIL')
     blocked_human = sorted(r['id'] for r in results(workers) if r.get('status') == 'BLOCKED-HUMAN')
     return {'schema': SCHEMA, 'kind': 'early-checklist-manifest', 'app_fingerprint': app_fingerprint,
-            'rows': {row['id']: row_key(row) for row in checks(checklist)}, 'passed': passed, 'blocked_human': blocked_human}
+            'rows': {row['id']: row_key(row) for row in checks(checklist)},
+            'passed': passed, 'failed': failed, 'blocked_human': blocked_human}
 
 
-def plan(final, early_manifest, early_workers, app_fingerprint_now):
-    """(reused, reduced): the early PASS results the final checklist may reuse, and the checklist of rows that still have to run."""
+def plan(final, early_manifest, early_workers, app_fingerprint_now, reuse_decisive=False):
+    """(reused, reduced): the early results the final checklist may reuse, and the checklist of rows that still have to run."""
     reused = {}
     if early_manifest and app_fingerprint_now and early_manifest.get('app_fingerprint') == app_fingerprint_now:
         early_keys = early_manifest.get('rows') or {}
         recorded = {'PASS': set(early_manifest.get('passed') or []), 'BLOCKED-HUMAN': set(early_manifest.get('blocked_human') or [])}
+        if reuse_decisive:
+            recorded['FAIL'] = set(early_manifest.get('failed') or [])
         by_id = {r['id']: r for r in results(early_workers)}
         for row in checks(final):
             result = by_id.get(row['id'])
@@ -161,7 +166,8 @@ def main(argv):
         save(rest[3], manifest(load(rest[0]), load(rest[1]), rest[2]))
         return 0
     if command == 'plan' and len(rest) == 6:
-        reused, reduced = plan(load(rest[0]), load(rest[1]), load(rest[2]), rest[3])
+        reuse_decisive = os.environ.get('UNCLE_CHECKLIST_REUSE_DECISIVE', '').lower() in ('1', 'true', 'yes', 'on')
+        reused, reduced = plan(load(rest[0]), load(rest[1]), load(rest[2]), rest[3], reuse_decisive=reuse_decisive)
         save(rest[4], reused)
         save(rest[5], reduced)
         total = len(checks(load(rest[0])))

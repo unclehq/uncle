@@ -347,9 +347,24 @@ def import_markdown(narrative):
     if match:
         title, intro = match.group(1).strip(), preamble.split('\n', 1)[1].strip() if '\n' in preamble else ''
     model = {'title': title, 'intro': intro, 'sections': []}
+    impl_flags = [bool(re.search(r'Implementation (?:order|sequence|steps|plan)', s['heading'], re.I)) for s in sections]
+    impl_has_owns = [
+        flag and any(st.get('owns') for st in plan_steps.extract_body(s['body'])[0])
+        for flag, s in zip(impl_flags, sections)
+    ]
+    prefer_owned_impl = sum(impl_flags) > 1 and any(impl_has_owns)
+    best_impl = None
+    if sum(impl_has_owns) > 1:
+        owned_idxs = [i for i, ok in enumerate(impl_has_owns) if ok]
+        step_nums = [st['number'] for i in owned_idxs for st in plan_steps.extract_body(sections[i]['body'])[0]]
+        if len(step_nums) != len(set(step_nums)):
+            best_impl = max(owned_idxs, key=lambda i: len(plan_steps.extract_body(sections[i]['body'])[0]))
     for number, section in enumerate(sections, 1):
         sid = 's%d' % number
-        implementation = re.search(r'Implementation (?:order|sequence|steps|plan)', section['heading'], re.I)
+        if best_impl is not None:
+            implementation = (number - 1 == best_impl)
+        else:
+            implementation = impl_has_owns[number - 1] if prefer_owned_impl else impl_flags[number - 1]
         blocks = (implementation_blocks(section['body'], sid) if implementation else
                   parse_blocks(section['body'], sid, allow_steps=not has_implementation))
         model['sections'].append({'id': sid, 'heading': re.sub(r'^#+\s*', '', section['heading']).strip(),
@@ -770,6 +785,12 @@ def block_of(model, node):
 
 def typed_row(kind, flat):
     fields = {f[0]: f for f in ROW_KINDS[kind]}
+    flat = dict(flat)
+    if kind == 'behavior' and 'state' in flat and 'state' not in fields:
+        state = str(flat.pop('state') or '').strip()
+        if state:
+            trig = str(flat.get('trigger') or '').strip()
+            flat['trigger'] = ('[%s] %s' % (state, trig)) if trig and state.lower() not in trig.lower() else (trig or state)
     row = {'id': flat.get('id') or ''}
     for field, spec in fields.items():
         value = flat.get(field, '')
@@ -1288,7 +1309,7 @@ def publish_records(plan, root='.', model=None, stage=None):
         plan = dict(plan, narrative=render(model)) if plan.get('narrative') else plan
     errors, _ = validate(model, root=root)
     if errors:
-        raise PlanError(errors[0])
+        raise PlanError('; '.join(errors))
     return dict(plan, **{key: model[key] for key in ('title', 'intro', 'sections')})
 
 

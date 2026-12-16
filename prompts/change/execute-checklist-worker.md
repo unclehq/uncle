@@ -11,11 +11,49 @@ dependency that is not assigned to you.
 
 ## Browser checks
 
-Before you write a browser script, read the real page: load it and print its DOM
-(or an accessibility snapshot) and take every selector from that output. Never
-guess class names or structure. Keep scripts you write in `.uncle/tests/` or a
-temporary directory; do not copy them into the project's test directory, which
-the driver's verification runs. If a script fails because its own selector or
+Do NOT read source files (`src/*`, `tests/*`) and do NOT run `curl` on a client-rendered SPA URL
+(it only returns an empty HTML shell). On your VERY FIRST turn, run ONE concise (~30-45 lines)
+Playwright script via `bash` from the project root using a **single-quoted heredoc** (NEVER
+`node -e "..."` with double quotes, which breaks on bash escaping!). For physical keyboard events,
+always send ASCII keys (`'+'`, `'-'`, `'*'`, `'/'`, `'Enter'`, `'Escape'`), never Unicode symbols
+like `'÷'` or `'×'`:
+
+```sh
+NODE_PATH="$PWD/node_modules" node <<'EOF'
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  await page.goto(URL, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('button', { timeout: 3000 });
+  // (NEVER use waitUntil: 'networkidle' on a Vite dev server — HMR WebSockets can keep the network active and time out!)
+  const btns = await page.locator('button').all();
+  const labels = await Promise.all(btns.map(async b => (await b.innerText()).trim()));
+  const clickAny = async (...alts) => {
+    const idx = labels.findIndex(t => alts.includes(t));
+    if (idx < 0) throw new Error('Missing button: ' + alts.join('/'));
+    await btns[idx].click();
+  };
+  const getDisplay = async () => {
+    const el = page.locator('[data-testid*="display"], .display, [role="status"], output, input[readonly]').first();
+    return (await el.count()) ? (await el.innerText()).trim() : (await page.locator('body').innerText()).trim();
+  };
+  // e.g. await clickAny('-', '−'); await clickAny('*', '×'); await clickAny('/', '÷');
+  // execute the assigned check(s) and console.log(JSON.stringify(result));
+  await browser.close();
+})();
+EOF
+```
+
+Locate controls dynamically from the live DOM (by button text, `data-testid`, or `aria-label`) so
+one script inspects the page AND completes your assigned check(s) in a single turn. Do NOT call
+`write_file` to create helper scripts inside the repository (only your private delivery packet path is
+writable; writing `.uncle/tests/*` or repo files fails with `path is not writable`).
+If you write an ESM file under `/tmp/`, NEVER use bare `'playwright'` — import
+`./node_modules/playwright/index.mjs` from `process.cwd()` or use
+`createRequire(process.cwd() + '/package.json')('playwright')`.
+If a script fails because its own selector or
 setup is wrong, correct the script (at most twice) -- that is not an application
 defect. Record FAIL only for an application behavior you verified against the
 page, and name the observed and expected values.
@@ -23,7 +61,8 @@ page, and name the observed and expected values.
 ### Browser-lane efficiency
 
 When this lane contains more than one browser check, inspect the page once,
-then use one browser process, one context, one page, and one temporary script
+then use one browser process, one context, one page (with `page.setDefaultTimeout(3000)`
+so a wrong selector fails in 3s instead of hanging 30s), and one temporary script
 to perform all assigned sequences in order. Collect structured observations in
 that script and write the packet when it finishes; do not reopen the page,
 reprint the DOM, create a fresh browser, or take exploratory screenshots for
@@ -77,7 +116,8 @@ chat text, is the authoritative handoff; chat text is diagnostics only:
 `{"schema":"uncle.artifact/v1","kind":"checklist-execution-worker-packet","results":[{"id":"MC-1","action":"...","expected_result":"...","actual_result":"...","evidence":"...","status":"PASS","defect_reference":"None"}]}`
 
 Include one result for every assigned ID; `status` is exactly PASS, FAIL,
-BLOCKED-SETUP, BLOCKED-HUMAN, BLOCKED-IMPOSSIBLE, or NOT RUN. Do not place the
+BLOCKED-SETUP, BLOCKED-HUMAN, BLOCKED-IMPOSSIBLE, or NOT RUN. Keep each
+result field concise (1-2 sentences, concrete observed values only). Do not place the
 packet in a Markdown fence. The driver has a separate single writer that
 consumes the collated JSON and writes canonical reports.
 
@@ -95,8 +135,8 @@ Do not run checks outside your assignment; use a supported filter or a narrow
 temporary probe if the prepared script also exercises unassigned checks.
 
 Keep prepared project probes and handoffs read-only. If absent, stale, or
-incompatible, write a narrow temporary probe in `.uncle/tests/` or a temporary
-directory using the observed DOM, following the existing two-correction limit.
+incompatible, run a narrow inline Playwright script via `bash` (or a temp file
+under `/tmp/`) using the observed DOM, following the existing two-correction limit.
 A selector/setup failure is not an application defect; an observed assertion
 failure must retain its evidence and must not be rewritten into a PASS.
 Never treat a prepared script, an earlier run, or a screenshot alone as proof

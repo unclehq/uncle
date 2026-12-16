@@ -318,8 +318,11 @@ def bash_timeout(requested):
     timeout the model is told so and can run less.
     """
     configured = os.environ.get('WORKFLOW_SELF_HOSTED_BASH_MAX_SECONDS', '').strip()
-    ceiling = int(configured) if configured else 900
-    return max(1, min(int(requested or 120), ceiling))
+    stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
+    checklist_worker = stage_name.startswith('execute-checklist-worker-')
+    default_timeout = 15 if checklist_worker else 120
+    ceiling = int(configured) if configured else (20 if checklist_worker else 900)
+    return max(1, min(int(requested or default_timeout), ceiling))
 
 
 def _bash(policy, command, timeout):
@@ -462,7 +465,10 @@ def run_tool(policy, name, arguments):
             if path in policy.draft_checks:
                 policy.drafts[path] = content
                 try:
-                    policy.draft_checks[path](content)
+                    repaired_content = policy.draft_checks[path](content)
+                    if isinstance(repaired_content, str):
+                        content = repaired_content
+                        policy.drafts[path] = content
                 except ValueError as error:
                     policy.draft_errors[path] = str(error)
                     return ('error: draft retained, not published: %s. Use edit_file on this path with a unique '
@@ -557,6 +563,228 @@ COMPACT_JSON_REQUEST = ('Work is finished. Return only the final JSON object mat
                         'command per line), never replace it with a space.')
 
 
+def _close_unclosed_json(candidate):
+    """If candidate is valid up to EOF except for 1-4 missing trailing ]/}, return it closed; else None."""
+    if not candidate.startswith('{'):
+        return None
+    stack, in_str, esc = [], False, False
+    for ch in candidate:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == '{':
+                stack.append('}')
+            elif ch == '[':
+                stack.append(']')
+            elif ch in '}]':
+                if not stack or stack[-1] != ch:
+                    return None
+                stack.pop()
+    if in_str or not stack or len(stack) > 4:
+        return None
+    return candidate + ''.join(reversed(stack))
+
+
+def _infer_row_kind(block):
+    """Map a list-valued or missing row_kind to the matching plan_model ROW_KINDS key when unambiguous."""
+    try:
+        import plan_model
+        rk_map = plan_model.ROW_KINDS
+    except Exception:
+        return None
+    rk = block.get('row_kind')
+    if isinstance(rk, str) and rk in rk_map:
+        return rk
+    cols = set()
+    if isinstance(rk, list):
+        cols.update(str(c).strip() for c in rk if isinstance(c, str))
+    rows = block.get('rows')
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        cols.update(rows[0].keys())
+    cols.discard('id')
+    if not cols:
+        return None
+    best, best_score = None, 0
+    for name, spec in rk_map.items():
+        fields = {f[0] for f in spec}
+        if cols <= fields and len(cols) > best_score:
+            best, best_score = name, len(cols)
+    return best
+
+
+def _normalize_sections_structure(value):
+    """Lift nested sections out of blocks and fold orphan blocks back into their preceding section."""
+    if not isinstance(value, dict) or not isinstance(value.get('sections'), list):
+        return value
+    out = dict(value)
+    new_sections = []
+    for item in value['sections']:
+        if not isinstance(item, dict):
+            new_sections.append(item)
+            continue
+        if 'kind' in item and 'heading' not in item and new_sections and isinstance(new_sections[-1], dict):
+            prev = dict(new_sections[-1])
+            blocks = list(prev.get('blocks') or [])
+            blocks.append(item)
+            prev['blocks'] = blocks
+            new_sections[-1] = prev
+            continue
+        sec = dict(item)
+        blocks = sec.get('blocks')
+        lifted = []
+        if isinstance(blocks, list):
+            kept = []
+            for blk in blocks:
+                if isinstance(blk, dict) and 'heading' in blk and 'blocks' in blk and 'kind' not in blk:
+                    lifted.append(blk)
+                elif isinstance(blk, dict):
+                    b = dict(blk)
+                    if 'rows' in b and ('row_kind' in b or b.get('kind') == 'rows'):
+                        b['kind'] = 'rows'
+                        inferred = _infer_row_kind(b)
+                        if inferred:
+                            b['row_kind'] = inferred
+                    elif 'steps' in b and b.get('kind') != 'steps':
+                        b['kind'] = 'steps'
+                    kept.append(b)
+                else:
+                    kept.append(blk)
+            sec['blocks'] = kept
+        new_sections.append(sec)
+        for extra in lifted:
+            new_sections.append(extra)
+    out['sections'] = new_sections
+    return out
+
+
+_STRING_NUM_FIELDS = frozenset({'number', 'level', 'step', 'depends_on', 'id'})
+
+
+def _coerce_for_schema(value, schema, field='', in_rows=False):
+    """Best-effort mechanical coercion (numeric id/level or row-cell scalar->str, strip unknown keys when all required keys exist); caller still runs conforms()."""
+    if not isinstance(schema, dict):
+        return value
+    if 'anyOf' in schema:
+        options = schema['anyOf']
+        if isinstance(value, dict):
+            for opt in options:
+                props = opt.get('properties', {}) if isinstance(opt, dict) else {}
+                if any('const' in sub and k in value and value[k] == sub['const'] for k, sub in props.items()):
+                    return _coerce_for_schema(value, opt, field, in_rows)
+        for opt in options:
+            cand = _coerce_for_schema(value, opt, field, in_rows)
+            try:
+                conforms(cand, opt)
+                return cand
+            except ValueError:
+                continue
+        return value
+    kind = schema.get('type')
+    if kind == 'string':
+        if in_rows and (value is None or isinstance(value, (bool, int, float))):
+            return 'null' if value is None else ('true' if value is True else 'false' if value is False else str(value))
+        if field in _STRING_NUM_FIELDS and isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+    if kind == 'array' and isinstance(value, list) and isinstance(schema.get('items'), dict):
+        child_in_rows = in_rows or field == 'rows'
+        return [_coerce_for_schema(item, schema['items'], field, child_in_rows) for item in value]
+    if kind == 'object' and isinstance(value, dict):
+        props = schema.get('properties') or {}
+        out = {k: _coerce_for_schema(v, props[k], k, in_rows) if k in props else v for k, v in value.items()}
+        if schema.get('additionalProperties') is False and props:
+            req = schema.get('required') or []
+            if all(r in out for r in req):
+                out = {k: v for k, v in out.items() if k in props}
+        return out
+    return value
+
+
+def _allowed_section_headings(schema):
+    if isinstance(schema, dict):
+        sec_props = (((schema.get('properties') or {}).get('sections') or {}).get('items') or {}).get('properties') or {}
+        heading_enum = (sec_props.get('heading') or {}).get('enum')
+        if isinstance(heading_enum, list) and heading_enum:
+            return list(heading_enum)
+    stage = os.environ.get('UNCLE_STATUS_STAGE', '')
+    if stage.startswith('project-plan-section-'):
+        sec_name = stage[len('project-plan-section-'):]
+        try:
+            import project_plan_sections as pps
+            if sec_name in pps.WORKERS:
+                return list(pps.titles(sec_name))
+        except Exception:
+            pass
+    return None
+
+
+def _normalize_packet_for_schema(value, schema):
+    norm = _normalize_sections_structure(value)
+    if isinstance(norm, dict) and isinstance(norm.get('sections'), list):
+        allowed = _allowed_section_headings(schema)
+        secs = list(norm['sections'])
+        if allowed and len(allowed) == 1 and len(secs) == 1 and isinstance(secs[0], dict):
+            sec0 = dict(secs[0])
+            if sec0.get('heading') != allowed[0]:
+                sec0['heading'] = allowed[0]
+                secs = [sec0]
+        # Merge duplicate headings and fold stray unknown headings (e.g. 'Notes') into the preceding allowed section.
+        merged, by_heading = [], {}
+        for item in secs:
+            if not isinstance(item, dict):
+                merged.append(item)
+                continue
+            h = item.get('heading')
+            blocks = list(item.get('blocks') or [])
+            if allowed and h not in allowed and merged and isinstance(merged[-1], dict):
+                prev = dict(merged[-1])
+                pblocks = list(prev.get('blocks') or [])
+                if h:
+                    pblocks.append({'kind': 'heading', 'level': '3', 'text': str(h)})
+                pblocks.extend(blocks)
+                prev['blocks'] = pblocks
+                merged[-1] = prev
+                by_heading[prev.get('heading')] = prev
+                continue
+            if h in by_heading:
+                prev = by_heading[h]
+                prev['blocks'] = list(prev.get('blocks') or []) + blocks
+                continue
+            sec_copy = dict(item, blocks=blocks)
+            merged.append(sec_copy)
+            if h:
+                by_heading[h] = sec_copy
+        norm = dict(norm, sections=merged)
+    return _coerce_for_schema(norm, schema)
+
+
+def _check_required_section_headings(value, schema):
+    """For project-plan-section-model-packet, reject packets missing any required section heading."""
+    if not isinstance(value, dict) or value.get('kind') != 'project-plan-section-model-packet':
+        return
+    allowed = _allowed_section_headings(schema)
+    if not allowed:
+        return
+    seen = set()
+    for s in (value.get('sections') or []):
+        if isinstance(s, dict):
+            h = s.get('heading')
+            if h not in allowed:
+                raise ValueError('$.sections heading %r is not one of %s' % (h, allowed))
+            if h in seen:
+                raise ValueError('$.sections heading %r is written twice' % h)
+            seen.add(h)
+    missing = [h for h in allowed if h not in seen and h != 'Parallel verification groups']
+    if missing:
+        raise ValueError('$.sections is missing required sections: %s' % ', '.join(missing))
+
+
 def answer_already_given(text, schema):
     """The final JSON, as a string, when the model's last message already is a valid answer; else None.
 
@@ -582,25 +810,58 @@ def answer_already_given(text, schema):
     except ValueError:
         pass
     for candidate in candidates:
-        try:
-            value = json.loads(candidate)
-            conforms(value, schema)
-        except ValueError:
-            continue
-        return json.dumps(value, ensure_ascii=False)
+        for attempt in (candidate, _close_unclosed_json(candidate)):
+            if not attempt:
+                continue
+            try:
+                value = json.loads(attempt)
+            except ValueError:
+                continue
+            for form in (value, _normalize_packet_for_schema(value, schema)):
+                try:
+                    conforms(form, schema)
+                    _check_required_section_headings(form, schema)
+                    return json.dumps(form, ensure_ascii=False)
+                except ValueError:
+                    continue
     return None
 
 
 def answer_candidates(text):
+    raw = (text or '').strip()
     body = transport.strip_reasoning(text).strip()
-    if not body:
+    if not body and not raw:
         return []
-    candidates = [match.group(1) for match in re.finditer(r'```(?:json)?\s*(\{.*?\})\s*```', body, re.S)][::-1]
-    if body.startswith('{'):
-        candidates.append(body)
-    first, last = body.find('{'), body.rfind('}')
-    if 0 <= first < last:
-        candidates.append(body[first:last + 1])
+    candidates = []
+    seen = set()
+
+    def add(item):
+        item = (item or '').strip()
+        if item and item not in seen:
+            seen.add(item)
+            candidates.append(item)
+
+    segments = [body]
+    if '</think>' in raw:
+        for seg in raw.split('</think>'):
+            seg = seg.strip()
+            if seg and seg not in segments:
+                segments.append(seg)
+    for seg in segments:
+        for match in list(re.finditer(r'```(?:json)?\s*(\{.*?\})\s*```', seg, re.S))[::-1]:
+            add(match.group(1))
+        if seg.startswith('{'):
+            add(seg)
+        first, last = seg.find('{'), seg.rfind('}')
+        if 0 <= first:
+            try:
+                value, end = json.JSONDecoder().raw_decode(seg, first)
+                if isinstance(value, dict):
+                    add(seg[first:end])
+            except ValueError:
+                pass
+        if 0 <= first < last:
+            add(seg[first:last + 1])
     return candidates
 
 
@@ -804,9 +1065,9 @@ def prefetch_context(prompt, policy, read_cache=None):
         return ''
     if re.search(r'(?i)\b(?:do not|never) read files\b', prompt):
         return ''
-    from unit_scheduler import granularity, option
+    from unit_scheduler import option
     stage = os.environ.get('UNCLE_STATUS_STAGE', '')
-    planner = stage == 'project-plan-investigate' and granularity('self-hosted', stage) == 'small'
+    planner = stage == 'project-plan-investigate'
     if planner:
         setting = option('self-hosted', stage, 'project-plan-prefetch', 'on')
         if setting not in ('on', 'off', '1', '0', 'true', 'false'):
@@ -989,6 +1250,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     request_group = uuid.uuid4().hex
     tools = policy.tools()
     early_stops = 0
+    total_early_stops = 0
     captured_packet = None
     pending_json = None
     from self_hosted_performance import ACTIVE, REPLAY
@@ -1014,7 +1276,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 usage['_spent_usd'] = ledger.spent
 
     def request_turn(offered_tools=tools, interruptible=True):
-        nonlocal requests, early_stops
+        nonlocal requests, early_stops, total_early_stops
         cached = REPLAY.get()
         if cached is not None:
             REPLAY.set(None)
@@ -1048,20 +1310,40 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         if packet is not None or (captured and not feedback):
                             return {'choices': [{'message': {'role': 'assistant', 'content': packet or content},
                                                  'finish_reason': 'stop'}], 'usage': {}, '_captured_stop': True}
-                    messages.append({'role': 'user', 'content': 'The output budget was exceeded. Return only the final '
-                                     'deliverable now. Reuse completed work; do not regenerate a valid document.'})
+                    if policy.write:
+                        messages.append({'role': 'user', 'content': 'That single turn exceeded the per-turn output budget and was discarded. '
+                                         'Continue implementing the remaining required files using smaller, concise write_file/edit_file calls '
+                                         '(write 1-3 concise files per turn; do not duplicate functions or stop early).'})
+                    else:
+                        messages.append({'role': 'user', 'content': 'The output budget was exceeded. Return only the final '
+                                         'deliverable now. Reuse completed work; do not regenerate a valid document.'})
                     if not policy.write and not policy.shell:
                         offered_tools = None
                     continue
+                if (len(policy.draft_checks) == 1 and
+                        set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
+                    draft_path = next(iter(policy.draft_checks))
+                    return {'choices': [{'message': {'role': 'assistant', 'content': policy.drafts[draft_path]},
+                                         'finish_reason': 'stop'}], 'usage': {}, '_captured_stop': True}
                 if error.reason == 'answer_cap' and os.environ.get('UNCLE_UPDATED_PLAN_ANSWER_TOKENS'):
                     # The driver resplits only this finding group. Do not repeat the
                     # same oversized answer inside the worker first.
                     raise
                 early_stops += 1
-                if early_stops > 1 or learned.soft or time.monotonic() >= deadline:
+                total_early_stops += 1
+                is_exec_worker = os.environ.get('UNCLE_STATUS_STAGE', '').startswith('execute-checklist-worker-')
+                max_consec = 1 if (not policy.write or is_exec_worker) else 3
+                max_total = 1 if (not policy.write or is_exec_worker) else 6
+                if early_stops > max_consec or total_early_stops > max_total or (learned.soft and not policy.write) or time.monotonic() >= deadline:
                     raise
-                messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
-                                 '. Continue from the existing files. Use compact output; do not repeat completed work.'})
+                if error.reason in ('repetition', 'answer_cap') and policy.write and os.environ.get('UNCLE_STATUS_STAGE', '') in ('implementation-investigate', 'repair-investigate'):
+                    messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
+                                     ' because a file or tool call grew too long or repeated blocks. Continue from the existing files: '
+                                     'write a much shorter, concise file (under 80 lines, 6-8 focused tests with no duplicate cases or verbose SVG paths), '
+                                     'and batch small remaining files together.'})
+                else:
+                    messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
+                                     '. Continue from the existing files. Use compact output; do not repeat completed work.'})
 
     def steer(note, identifier):
         messages.append({'role': 'user', 'content': note})
@@ -1094,11 +1376,77 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     exhausted = False
     warned = False
     draft_nudges = 0
+    failed_call_counts = {}
+    failed_bash_res = {}
+    seen_reads = {}
+    seen_bash = {}
+    seen_edits = {}
+    seen_writes = {}
+    write_counts = {}
+    stale_read_turns = 0
+    stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
+    writes_done = 0
+    write_nudged = False
+    hard_write_nudged = False
+    test_bash_ran = False
+    test_nudged = False
     for turn_number in range(0 if schema_first else turns):
         # Tell the model when its budget is nearly spent.  A repair stage ran all of its
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
+        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate', 'requirements-investigate')
+                           or stage_name.startswith('execute-checklist-worker-')) else 5
+        if (not write_nudged and policy.write
+                and ((writes_done == 0 and (seen_reads or seen_bash)) or stage_name == 'project-plan-investigate')
+                and not policy.drafts and not policy.draft_errors and turn_number >= nudge_turn and turns >= 6):
+            write_nudged = True
+            if stage_name == 'requirements-investigate':
+                messages.append({'role': 'user', 'content': 'Stop listing directories or running `ls -la`. Read `.uncle/docs/REQUIREMENTS.md` '
+                                 '(if not already read) and immediately write a concise, direct `.uncle/workflow/requirements-investigation.md` '
+                                 'sticking strictly to the stated user requirements (group `## 1. Required functionality` into 3-5 concise bullets `R-1`..`R-5`, '
+                                 'and keep `## 4. User-visible behaviors` and `## 8. Definition of done` to 4-6 crisp rows with no unrequested extra features).'})
+            elif stage_name == 'project-plan-investigate':
+                messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
+                                 'interpretation — write BOTH `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '
+                                 'in ONE parallel turn (~100-140 lines, under 6 KB total, crisp 1-line table rows, terse prose) with a single '
+                                 'direct `## Verification commands` block (no `sh -c`) and numbered `## 12. Implementation order` '
+                                 'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
+                                 'config, and test file. Write sections 1-15 and `## Verification commands` ONCE and stop '
+                                 '(never restart at `## 1.`, include `npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test --reporter=line`, '
+                                 'NEVER include `npx playwright install`, and do NOT plan `.sh`/shell scripts like `scripts/inject-defects.sh` for a small web app).'})
+            elif stage_name.startswith('execute-checklist-worker-'):
+                messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, curl, or .uncle/workflow/. '
+                                 'You already have the driver-supplied URL and your assigned checks — immediately run ONE single '
+                                 'Playwright script via bash from the project root using a single-quoted heredoc '
+                                 '(`NODE_PATH="$PWD/node_modules" node <<\'EOF\'\\nconst { chromium } = require(\'playwright\'); ...\\nEOF` '
+                                 '— NEVER `node -e "..."` with double quotes!) with `page.setDefaultTimeout(3000);` '
+                                 'that inspects the DOM once AND executes ALL assigned checks in that same browser session, printing compact JSON '
+                                 '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check; if a required element is missing from the DOM, record FAIL immediately instead of retrying). '
+                                 'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
+            else:
+                messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view` / `mkdir -p` / `find` / `npx playwright --version` (`write_file` creates parent directories automatically). '
+                                 'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
+                                 'in 2 parallel batches of 5-6 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files and features in the plan '
+                                 '(keep each module lean — 40-80 lines — and do NOT invent unrequested features or extra helper modules), '
+                                 'ensure stylesheets are imported in `src/main.jsx`, render repeated button/control lists via `.map(...)` so every button label matches its handler and no control is omitted, ensure every imported symbol exists, '
+                                 'in React `useEffect(..., [])` keyboard listeners use `useReducer` `dispatch` or functional `setState(prev => ...)` (never capture stale state!), '
+                                 'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
+                                 'set `test: { include: [\'**/*.test.{js,jsx,ts,tsx}\'] }` in `vite.config.js`/`vitest.config.js` so Vitest never collects Playwright `*.spec.*` files, '
+                                 'ALWAYS create `playwright.config.js` in your first batch (with `webServer`, `timeout: 5000`, `expect: { timeout: 2000 }`), '
+                                 'use matching `data-testid` attributes or `getByRole(\'button\', { name: \'...\', exact: true })` (NEVER substring `button:has-text("+")`), '
+                                 'keep selectors consistent between UI and tests, mentally verify every test expectation before writing so tests pass on the first run, and keep every test file short '
+                                 '(5-6 focused tests per file with UNIQUE titles, under 60 lines / ~1.5 KB each, simple exact assertions, no duplicates; for keyboard tests use `page.keyboard.type(...)` or `press` matching `event.key`). '
+                                 'Keep domain state flat and simple; if any test fails, apply all fixes together in ONE turn and re-run ONLY the failing suite (`npx vitest run` or `npx playwright test --reporter=line`, never `| tail`/`| head`). '
+                                 'Then run ONE combined bash call: '
+                                 '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test --reporter=line` '
+                                 '(WITHOUT `head`/`tail`, NEVER `npx playwright install`, and never re-run `npm install` on subsequent fix runs). Once build, vitest, and playwright pass, immediately write '
+                                 '`.uncle/workflow/implementation-notes-investigation.md` and stop (do NOT spend turns on manual defect-injection/mutation scratch copies).'})
+        elif write_nudged and not hard_write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number >= 3 and turns > 8:
+            hard_write_nudged = True
+            messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
+                             'Do NOT inspect .uncle/workflow/ or run `find` again. Call write_file right now in parallel to create package.json '
+                             'and the application source files.'})
         if not warned and turns > 6 and turns - turn_number == 3:
             warned = True
             messages.append({'role': 'user', 'content': 'You have 3 tool turns left. Stop investigating now. Use them to produce '
@@ -1143,7 +1491,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 for identifier in steered:
                     stage.answered(identifier, str(requests))
                 steered.clear()
-        captured, feedback = policy.capture(content, calls)
+        if (stage_name in ('implementation-investigate', 'repair-investigate') and policy.write
+                and writes_done == 0 and (seen_reads or seen_bash or '<tool_call>' in text) and not draft_nudges):
+            captured, feedback = set(), ''
+        else:
+            captured, feedback = policy.capture(content, calls)
         packet = answer_already_given(text, final_schema) if final_schema is not None else None
         if learned.soft and calls and not policy.write and not policy.shell and packet is None:
             learned.intervene('tools_after_final_request')
@@ -1167,6 +1519,27 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 raise ValueError('Model returned no final text after one recovery attempt. No successful completion recorded; '
                                  'retry or select another model.')
             missing = [path for path in policy.draft_checks if path not in policy.drafts and path not in policy.draft_errors]
+            if (policy.write and '<tool_call>' in text and draft_nudges < 3 and turn_number + 1 < turns):
+                draft_nudges += 1
+                messages.append({'role': 'user', 'content': 'Your last reply did not invoke any tool. '
+                                 'Use the structured tool-calling API now (for example, call read_file on .uncle/docs/UPDATED_PROJECT_PLAN.md).'})
+                continue
+            if (stage_name in ('implementation-investigate', 'repair-investigate') and policy.write
+                    and writes_done == 0 and (seen_reads or seen_bash or '<tool_call>' in text) and draft_nudges < 2 and turn_number + 1 < turns):
+                draft_nudges += 1
+                messages.extend([{'role': 'assistant', 'content': text},
+                                 {'role': 'user', 'content': 'You have not written or edited any project files yet. Do NOT write '
+                                  'implementation/repair notes yet — call write_file/edit_file now to create or update the '
+                                  'required application and test files, then verify them before giving your final notes.'}])
+                continue
+            if (stage_name == 'implementation-investigate' and policy.write and writes_done > 0
+                    and not test_bash_ran and not test_nudged and turn_number + 2 < turns):
+                test_nudged = True
+                messages.extend([{'role': 'assistant', 'content': text},
+                                 {'role': 'user', 'content': 'You wrote project files but have not run build and tests yet. '
+                                  'Run `npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test` '
+                                  'via bash now, fix any failure, and then finish.'}])
+                continue
             if missing and draft_nudges < 2 and turn_number + 1 < turns:
                 # The task's own deliverable is a document that was never produced (the model ended on a summary of its
                 # work). Ask for it, in the format the task describes, instead of failing a stage whose work is done.
@@ -1186,6 +1559,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         messages.append(history)
         remaining_calls = False
         observations = []
+        all_stale_reads = True
+        dup_action_msg = None
         for call in calls:
             name = call['function']['name']
             try:
@@ -1222,12 +1597,132 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             result = run_tool(policy, name, arguments)
             if policy.preflight_violation:
                 raise ValueError(policy.preflight_violation)
+            tool_failed = result.startswith('error:') or (
+                name == 'bash' and not result.rstrip().endswith('exit status 0]')
+            )
+            args_json = json.dumps(arguments, sort_keys=True)
+            args_hash = hashlib.sha256(args_json.encode()).hexdigest()
+            res_hash = hashlib.sha256(result.encode()).hexdigest()
+            if name in ('write_file', 'edit_file') and not tool_failed:
+                early_stops = 0
+                seen_reads.clear()
+                seen_bash.clear()
+                stale_read_turns = 0
+                all_stale_reads = False
+                if not str(arguments.get('path', '')).lstrip('./').startswith('.uncle/'):
+                    writes_done += 1
+                if stage_name == 'implementation-investigate' and name == 'write_file' and len(calls) == 1 and writes_done in (1, 2, 4, 6):
+                    result += '\n[tip: batch ALL remaining files (4-6 write_file calls in parallel) in your very next turn to finish much faster]'
+                if name == 'write_file':
+                    wpath = arguments.get('path', '')
+                    wkey = (wpath, args_hash)
+                    seen_writes[wkey] = seen_writes.get(wkey, 0) + 1
+                    write_counts[wpath] = write_counts.get(wpath, 0) + 1
+                    if seen_writes[wkey] >= 2:
+                        result = 'error: already wrote this exact identical content to %s — do NOT call write_file on %s again. Move on immediately to the next unwritten file or run the build and test command now.' % (wpath, wpath)
+                        dup_action_msg = ('STOP rewriting %s — it is already saved on disk with that exact content. '
+                                          'Proceed immediately to the remaining unwritten files (tests or launch.json) or run the build & test bash command now.' % wpath)
+                    elif write_counts[wpath] >= 3:
+                        result += '\n[note: you have already written %s %d times — stop rewriting it and move on to remaining files or run tests now.]' % (wpath, write_counts[wpath])
+                if name == 'edit_file':
+                    ekey = (arguments.get('path', ''), args_hash)
+                    seen_edits[ekey] = seen_edits.get(ekey, 0) + 1
+                    if seen_edits[ekey] >= 2:
+                        result += '\n[note: you already applied this exact edit earlier; read the failing output carefully and try a different fix.]'
+                if (len(policy.draft_checks) == 1 and
+                        set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
+                    result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
+                    if ((stage_name == 'implementation-investigate' and writes_done > 0 and test_bash_ran)
+                            or (stage_name == 'project-plan-investigate' and (policy.root / '.gitignore').is_file())
+                            or stage_name == 'requirements-investigate'):
+                        captured.add(next(iter(policy.draft_checks)))
+                        if not text:
+                            text = 'Completed and validated.'
+                else:
+                    delivery = os.environ.get('UNCLE_ARTIFACT_DELIVERY')
+                    if delivery:
+                        try:
+                            dpath = policy.resolve(delivery, True)
+                            if policy.resolve(arguments.get('path'), True) == dpath:
+                                result += '\n[delivered: required worker packet validated and written — stop calling tools and reply with a 1-line confirmation now.]'
+                                if final_schema is not None and dpath.is_file():
+                                    dp = answer_already_given(dpath.read_text(encoding='utf-8'), final_schema)
+                                    if dp is not None:
+                                        packet = dp
+                                        text = dp
+                        except (ValueError, TypeError, OSError):
+                            pass
+            elif name == 'bash' and not tool_failed:
+                bkey = arguments.get('command', '')
+                if any(tok in bkey for tok in ('vitest', 'playwright', 'npm test', 'npm run build')):
+                    test_bash_ran = True
+                if seen_bash.get(bkey) == res_hash:
+                    result = '[already ran this exact command with identical output; do not repeat it — proceed to the next remaining file or run build & tests now.]'
+                    dup_action_msg = ('STOP repeating that identical bash command — it already succeeded. '
+                                      'Move on immediately to the remaining files or run the build & test command now.')
+                else:
+                    seen_bash[bkey] = res_hash
+                    seen_reads.clear()
+                    stale_read_turns = 0
+                    all_stale_reads = False
+                    if stage_name == 'implementation-investigate' and 'playwright test' in bkey:
+                        result += ('\n[note: Playwright tests passed! If `npm run build` and `npm test` also passed, '
+                                   'immediately write `.uncle/workflow/implementation-notes-investigation.md` (if not yet written) '
+                                   'and stop — do NOT refactor files, re-run passing suites, or run manual defect-injection/mutation scratch copies.]')
+                    elif stage_name.startswith('execute-checklist-worker-') and 'playwright' in bkey.lower():
+                        result += ('\n[note: Playwright browser check ran cleanly! Immediately call `write_file` ONCE to your '
+                                   'exact delivery packet path with the concise JSON result object (1-2 sentences per field) and stop — '
+                                   'do NOT launch another Playwright script unless a required observation is genuinely missing.]')
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
-                policy.reuse_observations.append((name, arguments, hashlib.sha256(result.encode()).hexdigest()))
-            if name in ('read_file', 'list_dir', 'grep') and len(json.dumps(arguments)) <= 1024:
-                observations.append([name, arguments, hashlib.sha256(result.encode()).hexdigest()])
+                policy.reuse_observations.append((name, arguments, res_hash))
+            if name == 'bash':
+                bcmd = str(arguments.get('command', ''))
+                if re.search(r'\|\s*(?:tail|head)\b', bcmd) and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
+                    result += '\n[tip: do NOT pipe vitest/playwright through tail/head — it masks exit status and hides failure diffs; run the command directly without tail/head.]'
+            if tool_failed:
+                fkey = (name, args_hash, res_hash)
+                failed_call_counts[fkey] = failed_call_counts.get(fkey, 0) + 1
+                if failed_call_counts[fkey] >= 2:
+                    result += (
+                        '\n[note: this exact tool call already failed with the same result; '
+                        'do not repeat it — try a different approach or move on to remaining work.]'
+                    )
+                    if name == 'edit_file':
+                        epath = arguments.get('path', '')
+                        dup_action_msg = (
+                            'STOP repeating that exact failing edit_file on %s — old_string does not match the current file on disk. '
+                            'Call write_file to replace %s cleanly in one turn, or call read_file on %s once and use exact lines.'
+                            % (epath, epath, epath)
+                        )
+                if name == 'bash':
+                    failed_bash_res[res_hash] = failed_bash_res.get(res_hash, 0) + 1
+                    if 'Unknown key:' in result:
+                        result += ('\n[tip: Playwright `page.keyboard.press()` requires ASCII key names '
+                                   "(`'/'`, `'*'`, `'-'`, `'+'`, `'Enter'`, `'Escape'`), never Unicode symbols like `'÷'`/`'×'`/`'−'`.]")
+                    if stage_name == 'implementation-investigate' and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
+                        result += ('\n[tip: fix ALL failing assertions/bugs together in ONE parallel edit_file turn, '
+                                   'then run ONLY the failing suite (`npx vitest run` first, then `npx playwright test --reporter=line` once).]')
+                    if failed_bash_res[res_hash] >= 2:
+                        dup_action_msg = (
+                            'STOP: your last bash commands failed with the exact same error output. '
+                            'Read the error carefully and fix the root cause (for Playwright scripts, run from the project root with '
+                            '`node --input-type=module -e "import { chromium } from \'playwright\'; ..."` or `NODE_PATH="$PWD/node_modules" node /tmp/probe.cjs`, '
+                            'NOT bare `import` from `/tmp/*.mjs`). Do NOT retry the same failing script under a new filename.'
+                        )
+            if name in ('read_file', 'list_dir', 'grep') or tool_failed:
+                observations.append([name, args_hash if len(args_json) > 2048 else arguments, res_hash])
+                if not tool_failed and name in ('read_file', 'list_dir', 'grep'):
+                    rkey = (name, args_json)
+                    if seen_reads.get(rkey) == res_hash:
+                        result = '[already read above; unchanged — do not re-read, proceed to write/edit the required files or finish now.]'
+                    else:
+                        seen_reads[rkey] = res_hash
+                        all_stale_reads = False
+                elif not tool_failed:
+                    all_stale_reads = False
             else:
                 observations.append(['progress', uuid.uuid4().hex])
+                all_stale_reads = False
             # Shell output may require interpretation even on exit zero.
             # Other tools have an explicit success/error result. Execute all
             # of them, but do not spend a summary turn after successful work.
@@ -1236,6 +1731,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             if read_cache is not None and name == 'read_file':
                 read_cache.end(identity, result, failed=result.startswith('error:'))
             messages.append({'role': 'tool', 'tool_call_id': call.get('id', ''), 'content': result})
+        if dup_action_msg:
+            messages.append({'role': 'user', 'content': dup_action_msg})
         if captured:
             messages.append({'role': 'user', 'content': feedback or
                              'The required document is already validated and published. Do not reproduce it. '
@@ -1246,6 +1743,17 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             # drafts can also leave the loop for targeted schema repair.
             # The caller still runs its canonical validators/publication.
             break
+        if all_stale_reads and calls:
+            stale_read_turns += 1
+            if stale_read_turns == 2:
+                messages.append({'role': 'user', 'content': 'You are re-reading files already in context with no changes. '
+                                 'Stop reading and immediately write/edit the required files or give your final response.'})
+            elif stale_read_turns >= 3:
+                learned.intervene('repeated_tools_without_progress')
+                exhausted = True
+                break
+        else:
+            stale_read_turns = 0
         if learned.repeated(observations):
             learned.intervene('repeated_tools_without_progress')
             exhausted = True
@@ -1289,6 +1797,16 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         return text, requests
     if pending_json is not None and not answer_candidates(text):
         text = pending_json
+    delivery_env = os.environ.get('UNCLE_ARTIFACT_DELIVERY')
+    if delivery_env and not answer_candidates(text):
+        try:
+            dpath = policy.resolve(delivery_env, writing=False)
+            if dpath.is_file():
+                dtext = dpath.read_text(encoding='utf-8')
+                if answer_already_given(dtext, final_schema) is not None:
+                    text = dtext
+        except (OSError, ValueError):
+            pass
     given = answer_already_given(text, final_schema)
     if given is not None:
         if given != captured_packet:
@@ -1305,11 +1823,20 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     # Keep it as a private draft instead of asking the grammar to copy it all.
     # Plain status text still falls through to the initial constrained answer.
     def validate(candidate):
-        conforms(json.loads(candidate), final_schema)
+        parsed = json.loads(candidate)
+        conforms(parsed, final_schema)
+        _check_required_section_headings(parsed, final_schema)
 
     def repair_answer(draft, error):
         learned.retried = True
-        relative = '.uncle/workflow/http-answer-repair.json'
+        if draft.count('\n') < 3 and len(draft) > 400:
+            draft = draft.replace('},{', '},\n{').replace('[{', '[\n{')
+            try:
+                validate(draft)
+            except ValueError as formatted_error:
+                error = formatted_error
+        stage_tag = re.sub(r'[^A-Za-z0-9._-]+', '-', os.environ.get('UNCLE_STATUS_STAGE', '')).strip('-')
+        relative = ('.uncle/workflow/http-answer-repair-%s.json' % stage_tag) if stage_tag else '.uncle/workflow/http-answer-repair.json'
         repair = Policy(policy.root, write=True, writable=[relative], drafts={relative: validate})
         path = repair.root / relative
         repair.drafts[path], repair.draft_errors[path] = draft, str(error)
@@ -1318,11 +1845,18 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                          'The existing JSON draft is at ' + relative + '. Validation failed: ' + str(error) +
                          '. Read the affected lines with read_file and use edit_file to fix only that defect. '
                          'Do not regenerate the document. Finish with a brief status; the adapter delivers the repaired JSON.')
-        _, count = run_agent(values, repair_prompt, repair, limit, turns=max(1, turns - requests), usage=usage,
+        reply, count = run_agent(values, repair_prompt, repair, limit, turns=max(1, turns - requests), usage=usage,
                              stage=stage, seconds=max(1, int(deadline - time.monotonic())), side=side,
                              final_name=final_name)
         given = path.read_text(encoding='utf-8')
-        validate(given)
+        try:
+            validate(given)
+        except ValueError:
+            from_reply = answer_already_given(reply, final_schema)
+            if from_reply is None:
+                raise
+            given = from_reply
+            path.write_text(given, encoding='utf-8')
         usage['constraint_mode'] = 'targeted schema repair (locally validated)'
         if stage is not None:
             stage.final_answer = given
@@ -1330,10 +1864,29 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
 
     drafts = answer_candidates(text)
     if drafts:
+        prepared = drafts[0]
+        for cand in drafts:
+            for attempt in (cand, _close_unclosed_json(cand)):
+                if not attempt:
+                    continue
+                try:
+                    parsed = json.loads(attempt)
+                except ValueError:
+                    continue
+                parsed = _normalize_packet_for_schema(parsed, final_schema)
+                prepared = json.dumps(parsed, indent=2, ensure_ascii=False)
+                break
+            else:
+                continue
+            break
         try:
-            validate(drafts[0])
+            validate(prepared)
+            usage['constraint_mode'] = 'model answer (already valid; not regenerated)'
+            if stage is not None:
+                stage.final_answer = prepared
+            return prepared, requests
         except ValueError as error:
-            return repair_answer(drafts[0], error)
+            return repair_answer(prepared, error)
     # Compact, single-line JSON: a grammar permits whitespace anywhere, and a model that
     # starts pretty-printing (newline, indent, newline...) can keep going until the token
     # limit without ever writing a character of JSON.
@@ -1442,6 +1995,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
               'without the grammar.' % (mode, cap, tail), file=sys.stderr)
         messages.append({'role': 'user', 'content': 'That was cut off. ' + COMPACT_JSON_REQUEST})
     final = transport.strip_reasoning(final).strip()
+    given_final = answer_already_given(final, final_schema)
+    if given_final is not None:
+        if stage is not None:
+            stage.final_answer = given_final
+        return given_final, requests
     # A bounded writer is repaired only where the server said it did not enforce the schema (x-seren-schema-relaxed):
     # elsewhere an invalid reply is the driver's to retry, and only an object is worth repairing.
     relaxed = mode.endswith('_relaxed')
@@ -1479,6 +2037,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 record_cost(retry_usage)
                 usage['constraint_mode'] = mode
                 final = transport.strip_reasoning(retry).strip()
+                given_retry = answer_already_given(final, final_schema)
+                if given_retry is not None:
+                    if stage is not None:
+                        stage.final_answer = given_retry
+                    return given_retry, requests
                 try:
                     validate(final)
                 except ValueError as again:

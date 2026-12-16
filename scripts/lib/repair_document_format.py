@@ -179,7 +179,60 @@ def _verdict_last(text):
     return text, None
 
 
-_VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:Exact[ \t]+)?Verification commands(?:[ \t]+block)?[ \t]*$', re.M | re.I)
+_VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:(?:\d+[.)][ \t]+)?(?:(?:Exact|Automated)[ \t]+)?Verification commands?(?:[ \t]+block)?)[ \t]*$', re.M | re.I)
+_CANONICAL_VERIFICATION = re.compile(r'^##[ \t]+Verification commands[ \t]*$', re.M | re.I)
+
+
+_SEC1_HEADING = re.compile(r'^##[ \t]+1[.)][ \t]+\S', re.M)
+
+
+def _trim_repeated_plan_restart(text):
+    """If a plan restarts from `## 1.` after already completing a Verification commands section, keep only the first complete plan."""
+    first = _SEC1_HEADING.search(text)
+    if not first:
+        return text, None
+    verif = _VERIFICATION_HEADING.search(text, first.end())
+    if not verif:
+        return text, None
+    second = _SEC1_HEADING.search(text, verif.end())
+    if not second:
+        return text, None
+    return text[:second.start()].rstrip() + '\n', 'trimmed repeated plan restart after Verification commands'
+
+
+def _dedupe_verification_sections(text):
+    """Drop duplicate Verification commands sections, keeping the first fenced one."""
+    matches = list(_VERIFICATION_HEADING.finditer(text))
+    if len(matches) <= 1:
+        return text, None
+    spans = []
+    for m in matches:
+        level = len(m.group(1))
+        following = re.compile(r'^#{1,%d}[ \t]+\S' % level, re.M).search(text, m.end())
+        end = following.start() if following else len(text)
+        spans.append((m.start(), end, '```' in text[m.end():end]))
+    keep = next((i for i, (_, _, fenced) in enumerate(spans) if fenced), 0)
+    out = []
+    cursor = 0
+    for i, (start, end, _) in enumerate(spans):
+        if i == keep:
+            continue
+        out.append(text[cursor:start])
+        cursor = end
+    out.append(text[cursor:])
+    cleaned = re.sub(r'\n{3,}', '\n\n', ''.join(out))
+    return cleaned, 'removed %d duplicate Verification commands section(s)' % (len(spans) - 1)
+
+
+def _normalize_verification_heading(text):
+    """Normalize `## 14. Verification commands` or `### Verification command block` to `## Verification commands`."""
+    if _CANONICAL_VERIFICATION.search(text):
+        return text, None
+    match = _VERIFICATION_HEADING.search(text)
+    if not match:
+        return text, None
+    return text[:match.start()] + '## Verification commands' + text[match.end():], \
+        'normalized Verification commands heading'
 
 
 def _fence_verification_commands(text):
@@ -208,6 +261,67 @@ def _fence_verification_commands(text):
         'fenced the Verification commands written as shell prompt lines'
 
 
+_IMPL_HEADING = re.compile(
+    r'^(#{1,6})[ \t]+(?:\d+[.)][ \t]+)?Implementation[ \t]+(?:order|sequence|steps|plan)[ \t]*$',
+    re.M | re.I)
+
+
+def _normalize_implementation_table(text):
+    """Convert a Markdown table (`| Step | Owns | Depends on |`) under Implementation order
+    into canonical numbered `N. Title — Owns: ... — Depends on: ...` lines that plan_steps parses."""
+    import plan_steps
+    if any(step.get('owns') for step in plan_steps.extract(text)):
+        return text, None
+    match = _IMPL_HEADING.search(text)
+    if not match:
+        return text, None
+    level = len(match.group(1))
+    following = re.compile(r'^#{1,%d}[ \t]+\S' % level, re.M).search(text, match.end())
+    end = following.start() if following else len(text)
+    body = text[match.end():end]
+    lines = body.splitlines()
+    for idx in range(len(lines) - 2):
+        hdr = lines[idx].strip()
+        sep = lines[idx + 1].strip()
+        if not (hdr.startswith('|') and sep.startswith('|') and re.fullmatch(r'\|?[\s:|-]+\|?', sep) and '-' in sep):
+            continue
+        cols = [c.strip().lower() for c in hdr.strip('|').split('|')]
+        owns_col = next((i for i, c in enumerate(cols) if 'own' in c), None)
+        step_col = next((i for i, c in enumerate(cols) if 'step' in c or 'task' in c or 'phase' in c), 0)
+        dep_col = next((i for i, c in enumerate(cols) if 'depend' in c), None)
+        if owns_col is None or owns_col == step_col:
+            continue
+        table_end = idx + 2
+        items = []
+        while table_end < len(lines) and lines[table_end].strip().startswith('|'):
+            cells = [c.strip() for c in lines[table_end].strip().strip('|').split('|')]
+            table_end += 1
+            if len(cells) <= max(step_col, owns_col):
+                continue
+            step_raw = cells[step_col]
+            owns_raw = cells[owns_col]
+            dep_raw = cells[dep_col] if dep_col is not None and dep_col < len(cells) else ''
+            num_m = re.match(r'^(?:Step\s+)?(\d+)[.):\s-]*(.*)$', step_raw, re.I)
+            if num_m:
+                num, title = num_m.group(1), num_m.group(2).strip() or ('Step ' + num_m.group(1))
+            else:
+                num, title = str(len(items) + 1), step_raw or ('Step %d' % (len(items) + 1))
+            line_out = '%s. %s' % (num, title)
+            if owns_raw and owns_raw not in ('—', '-', 'none', 'None', 'N/A'):
+                line_out += ' — Owns: ' + owns_raw
+            if dep_raw and dep_raw not in ('—', '-', 'none', 'None', 'N/A'):
+                line_out += ' — Depends on: ' + dep_raw
+            items.append(line_out)
+        if not items:
+            continue
+        new_body = '\n'.join(lines[:idx] + items + lines[table_end:])
+        if body.endswith('\n') and not new_body.endswith('\n'):
+            new_body += '\n'
+        return text[:match.end()] + new_body + text[end:], \
+            'converted Implementation order table (%d steps) to canonical Owns list' % len(items)
+    return text, None
+
+
 # file -> the repairs that are safe for it.
 _RULES = {
     'ADVERSARIAL_REVIEW.md': (_strip_preamble, _promote_assessment),
@@ -216,22 +330,31 @@ _RULES = {
     'MANUAL_CHECKLIST.md': (_strip_preamble,),
     'VERIFICATION_REPORT.md': (_strip_preamble,),
     'PREFLIGHT_REPORT.md': (_strip_preamble,),
-    'PROJECT_PLAN.md': (_fence_verification_commands,),
-    'UPDATED_PROJECT_PLAN.md': (_fence_verification_commands,),
+    'PROJECT_PLAN.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'UPDATED_PROJECT_PLAN.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'project-plan-investigation.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'updated-plan-investigation.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
 }
 
 
-def repair(path):
-    path = Path(path)
-    rules = _RULES.get(path.name)
+def repair_text(name, text):
+    rules = _RULES.get(name)
     if not rules:
-        return []
-    text = original = path.read_text(encoding='utf-8')
+        return text, []
     applied = []
     for rule in rules:
         text, note = rule(text)
         if note:
             applied.append(note)
+    return text, applied
+
+
+def repair(path):
+    path = Path(path)
+    if path.name not in _RULES:
+        return []
+    original = path.read_text(encoding='utf-8')
+    text, applied = repair_text(path.name, original)
     if not applied or text == original:
         return []
     path.write_text(text, encoding='utf-8')

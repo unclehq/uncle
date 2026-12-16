@@ -38,6 +38,18 @@ classify_change_stage() {
         change_class_decide_test_scope "$family" "$plan" || true
         return 0
     fi
+    if declare -f uncle_config_get > /dev/null; then
+        case "$(uncle_config_get misc.classify_deterministic)" in
+            true|True|TRUE|1)
+                summary="$(python3 -B "$CHANGE_CLASS_PY" fallback "$family" . "$plan" 2>/dev/null)" || summary=""
+                if [[ "$summary" == small* ]]; then
+                    echo "Build class: $summary"
+                    change_class_decide_test_scope "$family" "$plan" || true
+                    return 0
+                fi
+                ;;
+        esac
+    fi
     rm -rf "$directory"; mkdir -p "$directory"
     prompt="$directory/prompt.md"
     delivery="$directory/answer.json"

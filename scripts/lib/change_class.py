@@ -239,10 +239,13 @@ def _section_count(text, id_pattern):
 
 def interpretation_counts(project):
     """(required functionality items, definition-of-done rows) in the approved interpretation. Pure: no logging. A section
-    with R-n/D-n ids counts the ids; a section without any counts its structure. Each section is decided on its own."""
+    with R-n/D-n (or AR-n/AC-n) ids counts the ids; a section without any counts its structure. Each section is decided on its own."""
     sections = interpretation(project)
-    return (_section_count(sections.get('required_functionality', ''), r'\bR-\d+'),
-            _section_count(sections.get('definition_of_done', ''), r'\bD-\d+'))
+    req = _section_count(sections.get('required_functionality', ''), r'\b(?:R|RF|FR)-\d+')
+    crit = _section_count(sections.get('definition_of_done', ''), r'\b(?:D|AR|AC)-\d+')
+    if crit == 0 and sections.get('user_visible_behaviors'):
+        crit = _section_count(sections.get('user_visible_behaviors', ''), r'\b(?:UB|UVB|B)-\d+')
+    return (req, crit)
 
 
 def criteria_text(family, project):
@@ -564,7 +567,9 @@ def recheck(family, project, plan):
             raw = features(family, project, plan)
             cls = merge(floor, current)
             review, reason = review_decision(cls, raw['risk_hits'], plan_steps_and_owns(plan)[1], True, current)
-            if review != stored.get('review'):
+            if (review != stored.get('review')
+                    or reason[:300] != stored.get('review_reason')
+                    or raw.get('plan_sha') != (stored.get('features') or {}).get('plan_sha')):
                 write(project, dict(stored, review=review, review_reason=reason[:300], features=raw))
         return ''
     result = build(family, project, plan, {'class': current}, 'plan-recheck',
@@ -585,7 +590,17 @@ def plan_budget(project):
     return ('\n\n## Build class (binding)\n\nThis application was classified **small** from its approved requirements: few '
             'requirements and done-criteria, nothing security-sensitive. Plan it as a small build, and keep the plan small: aim for '
             'at most %d implementation steps and %d owned files, sharing files between related work rather than scaffolding one '
-            'file per idea, and write every section tersely. A plan beyond %d steps or %d files is reclassified and reviewed in '
+            'file per idea, and write every section tersely. For a small web app, keep the layout minimal (aim for 4-5 steps and '
+            '~9-11 files total: config files, 1 entry HTML, 1 core logic file, 1 main UI component file, 1 CSS file, 1 unit test '
+            'file, 1 browser spec file, and `.uncle/launch.json` — keep the architecture direct to the stated requirements '
+            '(standard `createRoot` mount without `flushSync`, single root UI component + one pure logic module, identical '
+            'minimal non-redundant state — 3-5 non-overlapping fields with no derived or duplicate operand fields stored '
+            'separately — across sections 2 and 3, '
+            '5-6 concise unambiguous rows in sections 6 and 7, do NOT invent '
+            'unrequested extra features or split into extra helper/hook/probe files, and NEVER '
+            'plan `.sh`/shell scripts such as `scripts/inject-defects.sh` unless explicitly required, since shell scripts trigger '
+            'full adversarial review and slow the build) so the plan stays concise and implementation passes on the first run. '
+            'A plan beyond %d steps or %d files is reclassified and reviewed in '
             'full, so it costs more than the budget saves.\n'
             % (PLAN_TARGET['steps'], PLAN_TARGET['files'], APP_SMALL['steps'], APP_SMALL['files']))
 

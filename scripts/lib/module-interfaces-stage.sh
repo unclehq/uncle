@@ -20,7 +20,15 @@ derive_module_interfaces() {
     # against an `initialState` that is a value. A plan with no module step keeps the cheaper path.
     case "${WORKFLOW_MODULE_INTERFACES:-1}" in
         1) ;;
-        auto) [[ "$(python3 -B "$ROOT/scripts/lib/step_groups.py" has-module "$plan" 2> /dev/null)" == 1 ]] || return 1 ;;
+        auto)
+            if declare -f tests_enabled > /dev/null 2>&1 && tests_enabled; then
+                :
+            elif declare -f parallel_implement_enabled > /dev/null 2>&1 && ! parallel_implement_enabled; then
+                return 1
+            else
+                [[ "$(python3 -B "$ROOT/scripts/lib/step_groups.py" has-module "$plan" 2> /dev/null)" == 1 ]] || return 1
+            fi
+            ;;
         *) return 1 ;;
     esac
     local canonical="$STATE_DIR/documents/MODULE_INTERFACES.json"
@@ -44,6 +52,9 @@ derive_module_interfaces() {
     # with it -- only the validity check below decides whether it worked.
     ( UNCLE_WORKER_PACKET_PATH="$canonical" run_claude "$prompt" module-interfaces ) \
         > "$LOG_DIR/module-interfaces.log" 2>&1 || true
+    if [[ ! -s "$canonical" ]]; then
+        python3 -B "$ROOT/scripts/lib/structured_output.py" recover "$LOG_DIR/module-interfaces.jsonl" "$canonical" 2>/dev/null || true
+    fi
     if [[ ! -s "$canonical" ]] \
             || ! python3 -B "$ROOT/scripts/lib/module_interfaces.py" --validate-json "$canonical" 2>"$directory/error.txt"; then
         echo "Module interfaces could not be derived; parallel steps will run without a shared contract. See $LOG_DIR/module-interfaces.log." >&2

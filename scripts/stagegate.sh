@@ -147,8 +147,6 @@ fi
 # because it costs 9 to 26 s on the critical path and nothing had shown it helped. Run 28 then lost a repair (67 s and a re-review) to
 # two modules that disagreed on whether `initialState` is a function. WORKFLOW_MODULE_INTERFACES=1 runs it for every plan, 0 never.
 WORKFLOW_MODULE_INTERFACES="${WORKFLOW_MODULE_INTERFACES:-auto}"
-# Tests lanes are written in isolation from each other and from the code, so they always need the shared contract.
-[[ "${WORKFLOW_TESTS:-1}" != 1 ]] || WORKFLOW_MODULE_INTERFACES="${WORKFLOW_MODULE_INTERFACES/auto/1}"
 
 # Serialize both workflow families before mutable initialization.
 if [[ "${UNCLE_DRIVER_SUPERVISED:-}" != 1 ]] || ! python3 "$ROOT/scripts/lib/plan-executability.py" lock-child "$$" "$PPID" 2>/dev/null; then
@@ -1079,7 +1077,7 @@ stage_tools() {
         updated-plan|updated-plan-investigate|derive-brief)
             fallback="Read,Glob,Grep,Write,Edit" ;;
         # Fixes a contradiction in the assembled plan with a targeted edit instead of reporting and stopping.
-        project-plan-stage-duties)
+        project-plan-stage-duties|plan-check-repair-*)
             fallback="Read,Glob,Grep,Write,Edit" ;;
         # The preview is one hand-written file: with Bash it scaffolds and installs, with Edit and
         # Glob it explores, and each of those is minutes of a stage that exists to be quick.
@@ -1787,9 +1785,11 @@ open(dest, "w").write(text)
 plan_check_tree_snapshot() {
     python3 -I -c '
 import hashlib, os, sys
-skip = os.path.realpath(sys.argv[1]); state = os.path.realpath(sys.argv[2]); root = "."
+skip = os.path.realpath(sys.argv[1]); state = os.path.realpath(sys.argv[2])
+perf = os.path.realpath(os.path.join(".uncle", "self-hosted-performance"))
+root = "."
 for d, dirs, files in os.walk(root):
-    dirs[:] = sorted(x for x in dirs if x not in (".git", "node_modules") and os.path.realpath(os.path.join(d, x)) != state)
+    dirs[:] = sorted(x for x in dirs if x not in (".git", "node_modules") and os.path.realpath(os.path.join(d, x)) not in (state, perf))
     for f in sorted(files):
         p = os.path.join(d, f)
         if os.path.realpath(p) == skip: continue
@@ -1966,17 +1966,7 @@ run_claude() {
                 if [[ "${#schema_args[@]}" -gt 0 ]]; then
                     : # the structured-output contract below replaces the Write contract
                 elif [[ -n "$agent_delivery" ]]; then
-                    cat >> "$effective_prompt" <<'CANONICAL_WORKER_PACKET_CONTRACT'
-
-## Canonical worker-packet delivery (binding)
-
-Use your Write tool to create exactly one complete JSON object at `
-CANONICAL_WORKER_PACKET_CONTRACT
-                    printf '%s' "$agent_delivery" >> "$effective_prompt"
-                    cat >> "$effective_prompt" <<'CANONICAL_WORKER_PACKET_CONTRACT'
-`. This private packet file is the only worker handoff the driver reads.
-Do not write another file. Chat text is diagnostics only.
-CANONICAL_WORKER_PACKET_CONTRACT
+                    printf '\n## Canonical worker-packet delivery (binding)\n\nUse your Write tool to create exactly one complete JSON object at `%s`. This private packet file is the only worker handoff the driver reads.\nDo not write another file. Chat text is diagnostics only.\n' "$agent_delivery" >> "$effective_prompt"
                     if [[ -n "${UNCLE_WORKER_PACKET_ERROR:-}" ]]; then
                         printf '\nThe previous packet was rejected: %s\nUse Write to replace the same packet file with corrected JSON.\n' "$UNCLE_WORKER_PACKET_ERROR" >> "$effective_prompt"
                     fi
@@ -3566,6 +3556,13 @@ run_manual_checklist_panel() {
         fi
         [[ "$mode" != draft ]] || inputs='`.uncle/workflow/documents/ADVERSARIAL_REVIEW.json`'
         printf '\n## Canonical inputs (binding)\n\nRead only these canonical JSON artifacts: `.uncle/workflow/documents/REQUIREMENTS_INTERPRETATION.json`, `.uncle/workflow/documents/PROJECT_PLAN.json`, `.uncle/workflow/documents/UPDATED_PROJECT_PLAN.json`, %s, plus the completed driver record `.uncle/workflow/green-check.tsv`. Do not inspect any rendered Markdown view or enumerate directories.\n\nTreat the driver record as authoritative for dependency, build, unit, and automated-browser commands: cite it rather than proposing those commands again. Never require or mention Git history, commits, a prior revision, or a historical diff in any check field.\n\n## Assigned checklist lens\n\nFocus only on **%s**. Use IDs only in %s; no other worker owns that range.\n' "$inputs" "$lens" "$range" >> "$prompt"
+        local max_per_lens=""
+        if declare -f uncle_config_get > /dev/null; then
+            max_per_lens="$(uncle_config_get misc.checklist_max_per_lens)"
+        fi
+        if [[ "$max_per_lens" =~ ^[1-9][0-9]*$ ]]; then
+            printf '\nProduce at most %s high-signal, non-redundant live checks for your lens (merge overlapping observations into one check).\n' "$max_per_lens" >> "$prompt"
+        fi
         [[ "$mode" != draft ]] || python3 -B "$ROOT/scripts/lib/checklist_draft_prompt.py" "$prompt" || return 1
         ( UNCLE_NONINTERACTIVE=1 run_codex_review "$prompt" "$output" "manual-checklist-review-worker-${tag}$lens" < /dev/null ) \
             > "$LOG_DIR/manual-checklist-worker-${tag}$lens.log" 2>&1 &
@@ -3589,6 +3586,30 @@ run_manual_checklist_panel() {
     # question after seeing a stale rendered checklist.  Validate each compact
     # packet independently and give only that worker one explicit correction;
     # healthy packets stay intact and the full panel is never needlessly rerun.
+    local max_per_lens_trim=""
+    if declare -f uncle_config_get > /dev/null; then
+        max_per_lens_trim="$(uncle_config_get misc.checklist_max_per_lens)"
+    fi
+    if [[ "$max_per_lens_trim" =~ ^[1-9][0-9]*$ ]]; then
+        python3 -B - "$directory" "$max_per_lens_trim" $lenses <<'PY' 2>/dev/null || true
+import json, sys
+from pathlib import Path
+directory, cap = Path(sys.argv[1]), int(sys.argv[2])
+for lens in sys.argv[3:]:
+    p = directory / f'{lens}.json'
+    if not p.is_file(): continue
+    d = json.loads(p.read_text(encoding='utf-8'))
+    checks = d.get('checks')
+    if isinstance(checks, list) and len(checks) > cap:
+        kept = checks[:cap]
+        kept_ids = {c.get('id') for c in kept if isinstance(c, dict)}
+        for c in kept:
+            if isinstance(c, dict) and isinstance(c.get('depends_on'), list):
+                c['depends_on'] = [dep for dep in c['depends_on'] if dep in kept_ids and dep != c.get('id')]
+        d['checks'] = kept
+        p.write_text(json.dumps(d, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+PY
+    fi
     python3 "$ROOT/scripts/lib/manual_checklist_packets.py" "$directory" "$target" $lenses || return 1
     if [[ "$mode" == draft ]]; then
         python3 "$ROOT/scripts/lib/checklist_document.py" --validate-json "$target" || return 1
@@ -3653,10 +3674,22 @@ manual_checklist_reconcile() {
     local directory="$STATE_DIR/manual-checklist-reconcile" packet
     rm -rf "$directory"; mkdir -p "$directory"
     packet="$directory/reconcile.json"
-    cp "$ROOT/prompts/manual-checklist-reconcile.md" "$directory/prompt.md"
-    echo 'Reconciling the checklist draft with the build and the driver results.'
-    ( UNCLE_NONINTERACTIVE=1 run_codex_review "$directory/prompt.md" "$packet" manual-checklist-review-worker-reconcile < /dev/null ) \
-        > "$LOG_DIR/manual-checklist-worker-reconcile.log" 2>&1 || true
+    local reconcile_opt=""
+    if declare -f uncle_config_get > /dev/null; then
+        reconcile_opt="$(uncle_config_get misc.checklist_reconcile)"
+    fi
+    case "$reconcile_opt" in
+        false|False|FALSE|0)
+            printf '{"schema":"uncle.artifact/v1","kind":"manual-checklist-reconcile-packet","drop":[],"modify":[],"add":[]}\n' > "$packet"
+            echo 'Checklist reconcile skipped via misc.checklist_reconcile=false; adopting validated draft.'
+            ;;
+        *)
+            cp "$ROOT/prompts/manual-checklist-reconcile.md" "$directory/prompt.md"
+            echo 'Reconciling the checklist draft with the build and the driver results.'
+            ( UNCLE_NONINTERACTIVE=1 run_codex_review "$directory/prompt.md" "$packet" manual-checklist-review-worker-reconcile < /dev/null ) \
+                > "$LOG_DIR/manual-checklist-worker-reconcile.log" 2>&1 || true
+            ;;
+    esac
     if ! python3 -B "$ROOT/scripts/lib/checklist_reconcile.py" apply "$STATE_DIR/documents/MANUAL_CHECKLIST_DRAFT.json" "$packet" \
             "$directory/final.json" "$STATE_DIR/documents/MANUAL_CHECKLIST_RECONCILIATION.json" .uncle/docs/UPDATED_PROJECT_PLAN.md; then
         echo 'The reconciliation could not be applied; running the full checklist panel.' >&2
@@ -4494,6 +4527,13 @@ project_plan_section_run() {
     local prompt_flag=--json schema_command=section
     if [[ "${WORKFLOW_PLAN_BLOCKS:-1}" == 1 ]]; then prompt_flag=--blocks; schema_command=section-model; fi
     python3 -B "$helper" prompt "$name" "$directory" "$ROOT/prompts/project-plan-investigate.md" "$prompt" "$prompt_flag" || return 1
+    if [[ -s "$directory/$name.retry-feedback" ]]; then
+        {
+            printf '\n\n## Validation feedback from previous attempt (fix this defect)\n\n'
+            cat "$directory/$name.retry-feedback"
+            printf '\n\nFix the exact validation defect above and output the complete corrected JSON packet.\n'
+        } >> "$prompt"
+    fi
     project_plan_section_budget "$name" "$prompt"
     rm -f "$directory/$name.json"
     if [[ "$delivery" == hosted ]]; then
@@ -4566,12 +4606,20 @@ project_plan_section_settle() {
             fi
         fi
     fi
-    project_plan_section_finish "$name" "$directory" "$delivery" && { : > "$directory/$name.done"; return 0; }
+    local finish_err="$directory/$name.retry-feedback"
+    rm -f "$finish_err"
+    if project_plan_section_finish "$name" "$directory" "$delivery" 2> "$finish_err"; then
+        rm -f "$finish_err"
+        : > "$directory/$name.done"
+        return 0
+    fi
+    [[ -s "$finish_err" ]] && cat "$finish_err" >&2
     echo "Project plan section $name delivered nothing usable; running that worker once more."
     # Keep the failed attempt's logs: the rerun overwrites them, and why it failed is the evidence.
     cp "$LOG_DIR/project-plan-section-$name.jsonl" "$LOG_DIR/project-plan-section-$name.attempt1.jsonl" 2>/dev/null || true
     cp "$LOG_DIR/project-plan-section-$name.log" "$LOG_DIR/project-plan-section-$name.attempt1.log" 2>/dev/null || true
     project_plan_section_run "$name" "$directory" "$delivery" > "$LOG_DIR/project-plan-section-$name.log" 2>&1 || true
+    rm -f "$finish_err"
     project_plan_section_finish "$name" "$directory" "$delivery" || { echo "Project plan section $name wrote nothing." >&2; return 1; }
     : > "$directory/$name.done"
 }
@@ -4769,7 +4817,11 @@ run_project_plan_sections_impl() {
 # instead) for anyone who wants to trade that speed for fewer total calls,
 # and =0 turns sectioning off entirely.
 project_plan_sections_enabled() {
-    local setting="${WORKFLOW_PROJECT_PLAN_SECTIONS:-1}"
+    local setting="${WORKFLOW_PROJECT_PLAN_SECTIONS:-}"
+    if [[ -z "$setting" && -f "${UNCLE_CONFIG:-.uncle/config}" ]]; then
+        setting="$(awk '$1 == "project-plan.sections" { print $2; exit }' "${UNCLE_CONFIG:-.uncle/config}" 2>/dev/null || true)"
+    fi
+    setting="${setting:-1}"
     local source="${DOCUMENT_BUDGET_SOURCE:-REQUIREMENTS.md}"
     local minimum="${WORKFLOW_PROJECT_PLAN_SECTIONS_MIN_BYTES:-12000}"
     case "$setting" in
@@ -4887,7 +4939,16 @@ run_stage() {
                 fi
             fi
             if [[ "$project_plan_sectioned" == 1 ]] || stage_uses_self_hosted project-plan AGENT; then
-                [[ "$project_plan_sectioned" == 1 ]] || run_initial_planning_agent prompts/project-plan-investigate.md project-plan-investigate
+                if [[ "$project_plan_sectioned" != 1 ]]; then
+                    local pp_prompt="prompts/project-plan-investigate.md" pp_budget=""
+                    pp_budget="$(change_class_budget)"
+                    if [[ -n "$pp_budget" ]]; then
+                        pp_prompt="$STATE_DIR/project-plan-investigate-budget.md"
+                        cp "$ROOT/prompts/project-plan-investigate.md" "$pp_prompt"
+                        printf '%s\n' "$pp_budget" >> "$pp_prompt"
+                    fi
+                    run_initial_planning_agent "$pp_prompt" project-plan-investigate
+                fi
                 if [[ ! -s "$project_plan_investigation" ]]; then
                     python3 "$ROOT/scripts/lib/recover_investigation.py" \
                         "$LOG_DIR/project-plan-investigate.jsonl" "$project_plan_investigation" \
@@ -4904,8 +4965,9 @@ run_stage() {
                 # Shape-only repair of the one unambiguous slip (commands as
                 # `$ cmd` lines with no fence); anything else still fails below.
                 python3 -B "$ROOT/scripts/lib/repair_document_format.py" .uncle/docs/PROJECT_PLAN.md || true
-                python3 "$ROOT/scripts/lib/plan_context.py" export-project-plan \
-                    .uncle/docs/PROJECT_PLAN.md . || exit 1
+                plan_check_repair_once project-plan .uncle/docs/PROJECT_PLAN.md \
+                    python3 "$ROOT/scripts/lib/plan_context.py" export-project-plan \
+                    .uncle/docs/PROJECT_PLAN.md .
                 python3 "$ROOT/scripts/lib/plan_context.py" render-project-plan \
                     .uncle/docs/PROJECT_PLAN.md . || exit 1
                 if [[ -s "$STATE_DIR/project-plan-sections/model.json" ]]; then

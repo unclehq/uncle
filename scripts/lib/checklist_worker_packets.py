@@ -34,13 +34,18 @@ def load(path):
                                                for key in required):
             raise PacketError('%s: result %d requires %s' % (path.name, index, ', '.join(required)))
         identifier = result['id'].strip()
-        if identifier in seen:
-            raise PacketError('%s: duplicate check ID %s' % (path.name, identifier))
         if result['status'].strip() not in STATUSES:
             raise PacketError('%s: result %d has invalid status %r' % (path.name, index, result['status']))
+        entry = {key: result.get(key, '').strip() if isinstance(result.get(key, ''), str) else ''
+                 for key in (*required, 'defect_reference')}
+        if identifier in seen:
+            # Keep the first decisive (PASS/FAIL) entry if a worker repeated a check ID.
+            prev_idx = next(i for i, item in enumerate(normalized) if item['id'] == identifier)
+            if normalized[prev_idx]['status'] not in ('PASS', 'FAIL') and entry['status'] in ('PASS', 'FAIL'):
+                normalized[prev_idx] = entry
+            continue
         seen.add(identifier)
-        normalized.append({key: result.get(key, '').strip() if isinstance(result.get(key, ''), str) else ''
-                           for key in (*required, 'defect_reference')})
+        normalized.append(entry)
     return normalized
 
 
@@ -53,8 +58,9 @@ def collate(directory, output, expected):
         for result in results:
             identifier = result['id']
             if identifier in by_id:
-                raise PacketError('%s.json: duplicate check ID %s already supplied by %s' %
-                                  (name, identifier, by_id[identifier]['source']))
+                if by_id[identifier]['status'] not in ('PASS', 'FAIL') and result['status'] in ('PASS', 'FAIL'):
+                    by_id[identifier] = dict(result, source=name)
+                continue
             by_id[identifier] = dict(result, source=name)
     payload = {'schema': SCHEMA, 'kind': 'checklist-execution-worker-packets',
                'workers': workers, 'results': [by_id[key] for key in sorted(by_id)]}

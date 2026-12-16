@@ -136,3 +136,8 @@ contracts. Do not add a framework or browser dependency to unrelated projects.
 Repair the cause, verify startup and the failing behavior, then let the driver
 rerun all approved checks. Never hide exceptions, skip assertions, extend timeouts
 to mask a broken startup, or claim unexecuted tests passed after fail-fast.
+Never rename or delete a protected verification path declared in the plan. When
+a web project uses both Vitest and Playwright, ensure `vitest.config.js`
+excludes `**/*.spec.*` (and loads `@vitejs/plugin-react` for React) and
+`playwright.config.js` sets `testMatch: '**/*.spec.*'` plus `webServer` with
+`reuseExistingServer: true` so both runners succeed standalone without conflict.

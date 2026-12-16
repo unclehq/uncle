@@ -1687,6 +1687,13 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         '\n[note: this exact tool call already failed with the same result; '
                         'do not repeat it — try a different approach or move on to remaining work.]'
                     )
+                    if name == 'edit_file':
+                        epath = arguments.get('path', '')
+                        dup_action_msg = (
+                            'STOP repeating that exact failing edit_file on %s — old_string does not match the current file on disk. '
+                            'Call write_file to replace %s cleanly in one turn, or call read_file on %s once and use exact lines.'
+                            % (epath, epath, epath)
+                        )
                 if name == 'bash':
                     failed_bash_res[res_hash] = failed_bash_res.get(res_hash, 0) + 1
                     if stage_name == 'implementation-investigate' and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):

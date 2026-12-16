@@ -1313,7 +1313,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     # same oversized answer inside the worker first.
                     raise
                 early_stops += 1
-                if early_stops > 1 or learned.soft or time.monotonic() >= deadline:
+                if early_stops > 1 or (learned.soft and not policy.write) or time.monotonic() >= deadline:
                     raise
                 messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
                                  '. Continue from the existing files. Use compact output; do not repeat completed work.'})
@@ -1359,12 +1359,14 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        nudge_turn = 2 if stage == 'implementation-investigate' else 5
+        nudge_turn = 1 if stage == 'implementation-investigate' else 5
         if not write_nudged and policy.write and writes_done == 0 and turn_number == nudge_turn and turns > 8:
             write_nudged = True
             messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
                              'You already have the required context — immediately create or edit the required files '
-                             'with write_file/edit_file now.'})
+                             'with write_file/edit_file now. Batch independent write_file calls in parallel in the '
+                             'same turn, and keep test files concise (one clear test per requirement/invariant, '
+                             'no redundant duplicate tests).'})
         if not warned and turns > 6 and turns - turn_number == 3:
             warned = True
             messages.append({'role': 'user', 'content': 'You have 3 tool turns left. Stop investigating now. Use them to produce '

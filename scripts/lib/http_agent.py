@@ -1436,7 +1436,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'ALWAYS create `playwright.config.js` in your first batch (with `webServer`, `timeout: 5000`, `expect: { timeout: 2000 }`), '
                                  'use matching `data-testid` attributes or `getByRole(\'button\', { name: \'...\', exact: true })` (NEVER substring `button:has-text("+")`), '
                                  'keep selectors consistent between UI and tests, mentally verify every test expectation before writing so tests pass on the first run, and keep every test file short '
-                                 '(5-6 focused tests per file with UNIQUE titles, under 60 lines / ~1.5 KB each, simple exact assertions, no duplicates; for keyboard tests use `page.keyboard.type(...)` or `press` matching `event.key`). '
+                                 '(5-6 focused tests per file with UNIQUE titles, under 60 lines / ~1.5 KB each, simple exact assertions, no duplicates; for keyboard tests use ASCII keys like `\'+\'`, `\'-\'`, `\'*\'`, `\'/\'`, `\'Enter\'`, `\'Escape\'` in `page.keyboard.type`/`press` — NEVER Unicode `\'÷\'`/`\'×\'`/`\'−\'`). '
                                  'Keep domain state flat and simple; if any test fails, apply all fixes together in ONE turn and re-run ONLY the failing suite (`npx vitest run` or `npx playwright test --reporter=line`, never `| tail`/`| head`). '
                                  'Then run ONE combined bash call: '
                                  '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test --reporter=line` '

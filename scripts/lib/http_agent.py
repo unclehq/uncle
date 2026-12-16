@@ -1380,11 +1380,12 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
                                  'config, and test file.'})
             else:
-                messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
-                                 'You already have the required context — immediately create or edit the required files '
-                                 'with write_file/edit_file now. Batch 2-4 concise write_file calls in parallel per turn, '
-                                 'avoid duplicate definitions, and keep each test file short (at most 8-12 focused test '
-                                 'cases per file, under 120 lines; never repeat test cases).'})
+                messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view`. '
+                                 'You already have the approved plan — immediately create the required files with write_file now. '
+                                 'Batch 3-5 concise write_file calls in parallel per turn, ensure stylesheets are imported in the '
+                                 'app entry file, keep UI selectors/attributes consistent with tests, keep each test file concise '
+                                 '(6-10 focused tests, under 100 lines, no duplicates), then run build + unit + browser tests in '
+                                 'one bash call and fix any failure before finishing.'})
         elif write_nudged and policy.write and writes_done == 0 and stage == 'implementation-investigate' and turn_number == 3 and turns > 8:
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
                              'Do NOT inspect .uncle/workflow/ again. Call write_file right now to create package.json '

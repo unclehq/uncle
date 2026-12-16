@@ -19,9 +19,15 @@ checklist_lane_batches() {
     # dependency-linked rows
     # still occupy one ordered lane and are never coalesced with another lane.
     # This applies equally to browser, service, CLI, and filesystem checks.
-    size="${WORKFLOW_EXECUTE_CHECKLIST_COMPACT_BATCH_SIZE:-1}"
+    size="${WORKFLOW_EXECUTE_CHECKLIST_COMPACT_BATCH_SIZE:-}"
+    if [[ -z "$size" ]] && declare -f uncle_config_get > /dev/null; then
+        size="$(uncle_config_get misc.checklist_batch_size)"
+    fi
     [[ "$size" =~ ^[1-9][0-9]*$ ]] || size=1
-    max="${WORKFLOW_EXECUTE_CHECKLIST_MAX_WORKERS:-16}"
+    max="${WORKFLOW_EXECUTE_CHECKLIST_MAX_WORKERS:-}"
+    if [[ -z "$max" ]] && declare -f uncle_config_get > /dev/null; then
+        max="$(uncle_config_get misc.checklist_max_workers)"
+    fi
     [[ "$max" =~ ^[1-9][0-9]*$ ]] || max=16
     python3 -B "$ROOT/scripts/lib/checklist_lanes.py" "$checklist" "$size" "$max" > "$output" 2>/dev/null || return 1
     wc -l < "$output" | tr -d ' '

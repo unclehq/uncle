@@ -123,12 +123,17 @@ preview_build_defer() {
     if [[ -z "$mode" ]] && declare -f uncle_config_get > /dev/null; then
         case "$(uncle_config_get misc.preview_defer)" in
             auto) mode=auto ;;
+            after-requirements) mode=after-requirements ;;
             true|True|TRUE|1) mode=1 ;;
             false|False|FALSE|0) mode=0 ;;
         esac
     fi
     mode="${mode:-0}"
     [[ "$mode" != 0 ]] || return 1
+    if [[ "$mode" == "after-requirements" ]]; then
+        [[ -s .uncle/docs/REQUIREMENTS_INTERPRETATION.md || -s .uncle/docs/PROJECT_PLAN.md || -s PROJECT_PLAN.md ]] && return 1
+        return 0
+    fi
     [[ -s .uncle/docs/PROJECT_PLAN.md || -s PROJECT_PLAN.md ]] && return 1
     if [[ "$mode" != 1 ]]; then
         declare -f stage_uses_self_hosted > /dev/null 2>&1 \

@@ -2479,15 +2479,23 @@ def _main(side, args):
                 if delivery:
                     path = Path(delivery)
                     if not path.is_file() or path.is_symlink():
-                        raise InvalidReviewerDocument(
-                            'Reviewer did not write required canonical JSON delivery: ' + delivery)
-                    document = path.read_text(encoding='utf-8')
-                    if Path(output).suffix == '.json':
-                        document = (reviewer_packet(document, output)
-                                    if reviewer_expects_worker_packet(stage, output)
-                                    else reviewer_json_artifact(document, output))
+                        if Path(output).suffix == '.json' and is_json_response(text):
+                            document = (reviewer_packet(text, output)
+                                        if reviewer_expects_worker_packet(stage, output)
+                                        else reviewer_json_artifact(text, output))
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_text(document, encoding='utf-8')
+                        else:
+                            raise InvalidReviewerDocument(
+                                'Reviewer did not write required canonical JSON delivery: ' + delivery)
                     else:
-                        raise InvalidReviewerDocument('file-backed reviewer delivery requires a JSON output path')
+                        document = path.read_text(encoding='utf-8')
+                        if Path(output).suffix == '.json':
+                            document = (reviewer_packet(document, output)
+                                        if reviewer_expects_worker_packet(stage, output)
+                                        else reviewer_json_artifact(document, output))
+                        else:
+                            raise InvalidReviewerDocument('file-backed reviewer delivery requires a JSON output path')
                 elif Path(output).suffix == '.json':
                     document = (reviewer_packet(text, output)
                                 if reviewer_expects_worker_packet(stage, output)

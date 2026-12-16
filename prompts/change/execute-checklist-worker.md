@@ -13,9 +13,11 @@ dependency that is not assigned to you.
 
 Before you write a browser script, read the real page: load it and print its DOM
 (or an accessibility snapshot) and take every selector from that output. Never
-guess class names or structure. Keep scripts you write in `.uncle/tests/` or a
-temporary directory; do not copy them into the project's test directory, which
-the driver's verification runs. If a script fails because its own selector or
+guess class names or structure. Do NOT call `write_file` to create helper
+scripts inside the repository (only your private delivery packet path is
+writable; writing `.uncle/tests/*` or repo files fails with `path is not
+writable`). Run Playwright checks inline via `bash` (`node --input-type=module -e '...'`
+or a temp file under `/tmp/`). If a script fails because its own selector or
 setup is wrong, correct the script (at most twice) -- that is not an application
 defect. Record FAIL only for an application behavior you verified against the
 page, and name the observed and expected values.
@@ -95,8 +97,8 @@ Do not run checks outside your assignment; use a supported filter or a narrow
 temporary probe if the prepared script also exercises unassigned checks.
 
 Keep prepared project probes and handoffs read-only. If absent, stale, or
-incompatible, write a narrow temporary probe in `.uncle/tests/` or a temporary
-directory using the observed DOM, following the existing two-correction limit.
+incompatible, run a narrow inline Playwright script via `bash` (or a temp file
+under `/tmp/`) using the observed DOM, following the existing two-correction limit.
 A selector/setup failure is not an application defect; an observed assertion
 failure must retain its evidence and must not be rewritten into a PASS.
 Never treat a prepared script, an earlier run, or a screenshot alone as proof

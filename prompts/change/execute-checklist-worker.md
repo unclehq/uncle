@@ -25,7 +25,9 @@ const { chromium } = require('playwright');
   const browser = await chromium.launch();
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
-  await page.goto(URL, { waitUntil: 'networkidle' });
+  await page.goto(URL, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('button', { timeout: 3000 });
+  // (NEVER use waitUntil: 'networkidle' on a Vite dev server — HMR WebSockets can keep the network active and time out!)
   const btns = await page.locator('button').all();
   const labels = await Promise.all(btns.map(async b => (await b.innerText()).trim()));
   const clickAny = async (...alts) => {

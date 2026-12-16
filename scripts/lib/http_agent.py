@@ -1514,6 +1514,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         remaining_calls = False
         observations = []
         all_stale_reads = True
+        dup_action_msg = None
         for call in calls:
             name = call['function']['name']
             try:
@@ -1570,7 +1571,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     seen_writes[wkey] = seen_writes.get(wkey, 0) + 1
                     write_counts[wpath] = write_counts.get(wpath, 0) + 1
                     if seen_writes[wkey] >= 2:
-                        result += '\n[note: you ALREADY wrote this exact content to %s — do NOT write it again; move on immediately to the next remaining file or run the build and test command now.]' % wpath
+                        result = 'error: already wrote this exact identical content to %s — do NOT call write_file on %s again. Move on immediately to the next unwritten file or run the build and test command now.' % (wpath, wpath)
+                        dup_action_msg = ('STOP rewriting %s — it is already saved on disk with that exact content. '
+                                          'Proceed immediately to the remaining unwritten files (tests or launch.json) or run the build & test bash command now.' % wpath)
                     elif write_counts[wpath] >= 3:
                         result += '\n[note: you have already written %s %d times — stop rewriting it and move on to remaining files or run tests now.]' % (wpath, write_counts[wpath])
                 if name == 'edit_file':
@@ -1592,7 +1595,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             elif name == 'bash' and not tool_failed:
                 bkey = arguments.get('command', '')
                 if seen_bash.get(bkey) == res_hash:
-                    result = '[already ran this exact command with identical output; do not repeat it — proceed to writing/editing files now.]'
+                    result = '[already ran this exact command with identical output; do not repeat it — proceed to the next remaining file or run build & tests now.]'
+                    dup_action_msg = ('STOP repeating that identical bash command — it already succeeded. '
+                                      'Move on immediately to the remaining files or run the build & test command now.')
                 else:
                     seen_bash[bkey] = res_hash
                     seen_reads.clear()
@@ -1634,6 +1639,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             if read_cache is not None and name == 'read_file':
                 read_cache.end(identity, result, failed=result.startswith('error:'))
             messages.append({'role': 'tool', 'tool_call_id': call.get('id', ''), 'content': result})
+        if dup_action_msg:
+            messages.append({'role': 'user', 'content': dup_action_msg})
         if captured:
             messages.append({'role': 'user', 'content': feedback or
                              'The required document is already validated and published. Do not reproduce it. '

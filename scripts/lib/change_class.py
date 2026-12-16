@@ -588,7 +588,10 @@ def plan_budget(project):
     return ('\n\n## Build class (binding)\n\nThis application was classified **small** from its approved requirements: few '
             'requirements and done-criteria, nothing security-sensitive. Plan it as a small build, and keep the plan small: aim for '
             'at most %d implementation steps and %d owned files, sharing files between related work rather than scaffolding one '
-            'file per idea, and write every section tersely. A plan beyond %d steps or %d files is reclassified and reviewed in '
+            'file per idea, and write every section tersely. For a small web app, keep the layout minimal (for example 1 entry HTML, '
+            '2-3 concise source/style files, 1 unit test file, and 1 browser spec file — no separate `probes/` directories or bespoke '
+            'defect-injection scripts unless explicitly required) so the plan stays under 10 KB and implementation finishes cleanly. '
+            'A plan beyond %d steps or %d files is reclassified and reviewed in '
             'full, so it costs more than the budget saves.\n'
             % (PLAN_TARGET['steps'], PLAN_TARGET['files'], APP_SMALL['steps'], APP_SMALL['files']))
 

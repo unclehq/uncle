@@ -776,6 +776,13 @@ def answer_candidates(text):
         if seg.startswith('{'):
             add(seg)
         first, last = seg.find('{'), seg.rfind('}')
+        if 0 <= first:
+            try:
+                value, end = json.JSONDecoder().raw_decode(seg, first)
+                if isinstance(value, dict):
+                    add(seg[first:end])
+            except ValueError:
+                pass
         if 0 <= first < last:
             add(seg[first:last + 1])
     return candidates

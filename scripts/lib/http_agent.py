@@ -1362,6 +1362,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     failed_call_counts = {}
     seen_reads = {}
     seen_bash = {}
+    seen_edits = {}
     stale_read_turns = 0
     writes_done = 0
     write_nudged = False
@@ -1517,47 +1518,52 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             tool_failed = result.startswith('error:') or (
                 name == 'bash' and not result.rstrip().endswith('exit status 0]')
             )
+            args_json = json.dumps(arguments, sort_keys=True)
+            args_hash = hashlib.sha256(args_json.encode()).hexdigest()
+            res_hash = hashlib.sha256(result.encode()).hexdigest()
             if name in ('write_file', 'edit_file') and not tool_failed:
                 seen_reads.clear()
                 seen_bash.clear()
                 stale_read_turns = 0
                 all_stale_reads = False
                 writes_done += 1
+                if name == 'edit_file':
+                    ekey = (arguments.get('path', ''), args_hash)
+                    seen_edits[ekey] = seen_edits.get(ekey, 0) + 1
+                    if seen_edits[ekey] >= 2:
+                        result += '\n[note: you already applied this exact edit earlier; read the failing output carefully and try a different fix.]'
                 if (len(policy.draft_checks) == 1 and
                         set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
                     result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
             elif name == 'bash' and not tool_failed:
-                bhash = hashlib.sha256(result.encode()).hexdigest()
                 bkey = arguments.get('command', '')
-                if seen_bash.get(bkey) == bhash:
+                if seen_bash.get(bkey) == res_hash:
                     result = '[already ran this exact command with identical output; do not repeat it — proceed to writing/editing files now.]'
                 else:
-                    seen_bash[bkey] = bhash
+                    seen_bash[bkey] = res_hash
                     seen_reads.clear()
                     stale_read_turns = 0
                     all_stale_reads = False
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
-                policy.reuse_observations.append((name, arguments, hashlib.sha256(result.encode()).hexdigest()))
-            args_json = json.dumps(arguments, sort_keys=True)
+                policy.reuse_observations.append((name, arguments, res_hash))
+            if tool_failed:
+                fkey = (name, args_hash, res_hash)
+                failed_call_counts[fkey] = failed_call_counts.get(fkey, 0) + 1
+                if failed_call_counts[fkey] >= 2:
+                    result += (
+                        '\n[note: this exact tool call already failed with the same result; '
+                        'do not repeat it — try a different approach or move on to remaining work.]'
+                    )
             if (name in ('read_file', 'list_dir', 'grep') or tool_failed) and len(args_json) <= 2048:
-                res_hash = hashlib.sha256(result.encode()).hexdigest()
                 observations.append([name, arguments, res_hash])
-                if tool_failed:
-                    fkey = (name, hashlib.sha256(args_json.encode()).hexdigest(), res_hash)
-                    failed_call_counts[fkey] = failed_call_counts.get(fkey, 0) + 1
-                    if failed_call_counts[fkey] >= 2:
-                        result += (
-                            '\n[note: this exact tool call already failed with the same result; '
-                            'do not repeat it — try a different approach or move on to remaining work.]'
-                        )
-                elif name in ('read_file', 'list_dir', 'grep'):
+                if not tool_failed and name in ('read_file', 'list_dir', 'grep'):
                     rkey = (name, args_json)
                     if seen_reads.get(rkey) == res_hash:
                         result = '[already read above; unchanged — do not re-read, proceed to write/edit the required files or finish now.]'
                     else:
                         seen_reads[rkey] = res_hash
                         all_stale_reads = False
-                else:
+                elif not tool_failed:
                     all_stale_reads = False
             else:
                 observations.append(['progress', uuid.uuid4().hex])

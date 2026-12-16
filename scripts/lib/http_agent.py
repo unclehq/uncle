@@ -1411,8 +1411,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             elif stage_name.startswith('execute-checklist-worker-'):
                 messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, curl, or .uncle/workflow/. '
                                  'You already have the driver-supplied URL and your assigned checks — immediately run ONE single '
-                                 'Playwright script via bash from the project root (`NODE_PATH="$PWD/node_modules" node -e "const { chromium } = require(\'playwright\'); ..."` '
-                                 'with `page.setDefaultTimeout(3000);` so wrong selectors fail in 3s instead of 30s!) '
+                                 'Playwright script via bash from the project root using a single-quoted heredoc '
+                                 '(`NODE_PATH="$PWD/node_modules" node <<\'EOF\'\\nconst { chromium } = require(\'playwright\'); ...\\nEOF` '
+                                 '— NEVER `node -e "..."` with double quotes!) with `page.setDefaultTimeout(3000);` '
                                  'that inspects the DOM once AND executes ALL assigned checks in that same browser session, printing compact JSON '
                                  '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check; if a required element is missing from the DOM, record FAIL immediately instead of retrying). '
                                  'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})

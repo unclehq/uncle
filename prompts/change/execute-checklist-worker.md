@@ -12,12 +12,25 @@ dependency that is not assigned to you.
 ## Browser checks
 
 Do NOT run `curl` on a client-rendered SPA URL (it only returns an empty HTML shell).
-On your first turn, run ONE compact inline Playwright script via `bash` from the project root using
-`NODE_PATH="$PWD/node_modules" node -e "const { chromium } = require('playwright'); ..."` (or
-`node --input-type=module -e "import { chromium } from 'playwright'; ..."`) with
-`page.setDefaultTimeout(3000)` that inspects the live page DOM (printing buttons/display selectors)
-AND executes your assigned check(s) in the same script (locating controls dynamically from the live DOM,
-e.g. by button text or `data-testid` / `aria-label`, so you never need a second script). Do NOT call
+On your first turn, run ONE compact Playwright script via `bash` from the project root using a
+**single-quoted heredoc** (NEVER `node -e "..."` with double quotes, which breaks on bash escaping!):
+
+```sh
+NODE_PATH="$PWD/node_modules" node <<'EOF'
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(3000);
+  await page.goto(URL, { waitUntil: 'networkidle' });
+  // inspect live DOM controls and execute the assigned check(s), print compact JSON
+  await browser.close();
+})();
+EOF
+```
+
+Locate controls dynamically from the live DOM (by button text, `data-testid`, or `aria-label`) so
+one script inspects the page AND completes your assigned check(s) in a single turn. Do NOT call
 `write_file` to create helper scripts inside the repository (only your private delivery packet path is
 writable; writing `.uncle/tests/*` or repo files fails with `path is not writable`).
 If you write an ESM file under `/tmp/`, NEVER use bare `'playwright'` — import

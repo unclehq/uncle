@@ -1383,6 +1383,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
     writes_done = 0
     write_nudged = False
+    test_bash_ran = False
+    test_nudged = False
     for turn_number in range(0 if schema_first else turns):
         # Tell the model when its budget is nearly spent.  A repair stage ran all of its
         # 40 turns probing and ended with an empty message, so the file the driver needs was
@@ -1409,12 +1411,14 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
             else:
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view`. '
-                                 'You already have the approved plan — immediately create the required files (including `.uncle/launch.json`) '
-                                 'with write_file now. Batch 3-5 concise write_file calls in parallel per turn, ensure stylesheets are imported '
-                                 'in the app entry file, import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` '
-                                 'on `/` keydown, keep UI selectors/attributes consistent with tests, keep each test file concise (6-10 focused tests, '
-                                 'under 100 lines, no duplicates), then run `npm install --no-audit --no-fund --prefer-offline && npm run build && npm test && npx playwright test` '
-                                 'in ONE bash call WITHOUT piping through `head`/`tail` (never run `npx playwright install`), and fix any failure before finishing.'})
+                                 'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
+                                 'in 2-3 parallel batches of 3-5 concise write_file calls per turn. Ensure stylesheets are imported in `src/main.jsx`, '
+                                 'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
+                                 'keep selectors consistent between UI and tests, and keep each test file concise (6-8 focused tests with UNIQUE titles, '
+                                 'under 90 lines, no duplicates). Then run ONE combined bash call: '
+                                 '`npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test` '
+                                 '(WITHOUT `head`/`tail` and NEVER `npx playwright install`). Once it passes, immediately write '
+                                 '`.uncle/workflow/implementation-notes-investigation.md` and stop.'})
         elif write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number == 3 and turns > 8:
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
                              'Do NOT inspect .uncle/workflow/ again. Call write_file right now to create package.json '
@@ -1498,6 +1502,14 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  {'role': 'user', 'content': 'You have not written or edited any project files yet. Do NOT write '
                                   'implementation/repair notes yet — call write_file/edit_file now to create or update the '
                                   'required application and test files, then verify them before giving your final notes.'}])
+                continue
+            if (stage_name == 'implementation-investigate' and policy.write and writes_done > 0
+                    and not test_bash_ran and not test_nudged and turn_number + 2 < turns):
+                test_nudged = True
+                messages.extend([{'role': 'assistant', 'content': text},
+                                 {'role': 'user', 'content': 'You wrote project files but have not run build and tests yet. '
+                                  'Run `npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test` '
+                                  'via bash now, fix any failure, and then finish.'}])
                 continue
             if missing and draft_nudges < 2 and turn_number + 1 < turns:
                 # The task's own deliverable is a document that was never produced (the model ended on a summary of its
@@ -1601,6 +1613,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                             pass
             elif name == 'bash' and not tool_failed:
                 bkey = arguments.get('command', '')
+                if any(tok in bkey for tok in ('vitest', 'playwright', 'npm test', 'npm run build')):
+                    test_bash_ran = True
                 if seen_bash.get(bkey) == res_hash:
                     result = '[already ran this exact command with identical output; do not repeat it — proceed to the next remaining file or run build & tests now.]'
                     dup_action_msg = ('STOP repeating that identical bash command — it already succeeded. '

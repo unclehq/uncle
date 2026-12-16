@@ -1145,6 +1145,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     warned = False
     draft_nudges = 0
     failed_call_counts = {}
+    seen_reads = {}
+    stale_read_turns = 0
     for turn_number in range(0 if schema_first else turns):
         # Tell the model when its budget is nearly spent.  A repair stage ran all of its
         # 40 turns probing and ended with an empty message, so the file the driver needs was
@@ -1237,6 +1239,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         messages.append(history)
         remaining_calls = False
         observations = []
+        all_stale_reads = True
         for call in calls:
             name = call['function']['name']
             try:
@@ -1276,6 +1279,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             tool_failed = result.startswith('error:') or (
                 name == 'bash' and not result.rstrip().endswith('exit status 0]')
             )
+            if name in ('write_file', 'edit_file', 'bash') and not tool_failed:
+                seen_reads.clear()
+                stale_read_turns = 0
+                all_stale_reads = False
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, hashlib.sha256(result.encode()).hexdigest()))
             args_json = json.dumps(arguments, sort_keys=True)
@@ -1290,8 +1297,18 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                             '\n[note: this exact tool call already failed with the same result; '
                             'do not repeat it — try a different approach or move on to remaining work.]'
                         )
+                elif name in ('read_file', 'list_dir', 'grep'):
+                    rkey = (name, args_json)
+                    if seen_reads.get(rkey) == res_hash:
+                        result = '[already read above; unchanged — do not re-read, proceed to write/edit the required files or finish now.]'
+                    else:
+                        seen_reads[rkey] = res_hash
+                        all_stale_reads = False
+                else:
+                    all_stale_reads = False
             else:
                 observations.append(['progress', uuid.uuid4().hex])
+                all_stale_reads = False
             # Shell output may require interpretation even on exit zero.
             # Other tools have an explicit success/error result. Execute all
             # of them, but do not spend a summary turn after successful work.
@@ -1310,6 +1327,17 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             # drafts can also leave the loop for targeted schema repair.
             # The caller still runs its canonical validators/publication.
             break
+        if all_stale_reads and calls:
+            stale_read_turns += 1
+            if stale_read_turns == 2:
+                messages.append({'role': 'user', 'content': 'You are re-reading files already in context with no changes. '
+                                 'Stop reading and immediately write/edit the required files or give your final response.'})
+            elif stale_read_turns >= 3:
+                learned.intervene('repeated_tools_without_progress')
+                exhausted = True
+                break
+        else:
+            stale_read_turns = 0
         if learned.repeated(observations):
             learned.intervene('repeated_tools_without_progress')
             exhausted = True
@@ -1383,11 +1411,18 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                          'The existing JSON draft is at ' + relative + '. Validation failed: ' + str(error) +
                          '. Read the affected lines with read_file and use edit_file to fix only that defect. '
                          'Do not regenerate the document. Finish with a brief status; the adapter delivers the repaired JSON.')
-        _, count = run_agent(values, repair_prompt, repair, limit, turns=max(1, turns - requests), usage=usage,
+        reply, count = run_agent(values, repair_prompt, repair, limit, turns=max(1, turns - requests), usage=usage,
                              stage=stage, seconds=max(1, int(deadline - time.monotonic())), side=side,
                              final_name=final_name)
         given = path.read_text(encoding='utf-8')
-        validate(given)
+        try:
+            validate(given)
+        except ValueError:
+            from_reply = answer_already_given(reply, final_schema)
+            if from_reply is None:
+                raise
+            given = from_reply
+            path.write_text(given, encoding='utf-8')
         usage['constraint_mode'] = 'targeted schema repair (locally validated)'
         if stage is not None:
             stage.final_answer = given

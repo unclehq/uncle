@@ -1313,6 +1313,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     if not policy.write and not policy.shell:
                         offered_tools = None
                     continue
+                if (len(policy.draft_checks) == 1 and
+                        set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
+                    draft_path = next(iter(policy.draft_checks))
+                    return {'choices': [{'message': {'role': 'assistant', 'content': policy.drafts[draft_path]},
+                                         'finish_reason': 'stop'}], 'usage': {}, '_captured_stop': True}
                 if error.reason == 'answer_cap' and os.environ.get('UNCLE_UPDATED_PLAN_ANSWER_TOKENS'):
                     # The driver resplits only this finding group. Do not repeat the
                     # same oversized answer inside the worker first.
@@ -1510,6 +1515,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 stale_read_turns = 0
                 all_stale_reads = False
                 writes_done += 1
+                if (len(policy.draft_checks) == 1 and
+                        set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
+                    result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
             elif name == 'bash' and not tool_failed:
                 bhash = hashlib.sha256(result.encode()).hexdigest()
                 bkey = arguments.get('command', '')

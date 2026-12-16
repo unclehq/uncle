@@ -1326,7 +1326,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 max_early_stops = 3 if policy.write else 1
                 if early_stops > max_early_stops or (learned.soft and not policy.write) or time.monotonic() >= deadline:
                     raise
-                if error.reason in ('repetition', 'answer_cap') and policy.write:
+                if error.reason in ('repetition', 'answer_cap') and policy.write and os.environ.get('UNCLE_STATUS_STAGE', '') in ('implementation-investigate', 'repair-investigate'):
                     messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
                                      ' because a file or tool call grew too long or repeated blocks. Continue from the existing files: '
                                      'write a much shorter, concise file (under 80 lines, 6-8 focused tests with no duplicate cases or verbose SVG paths), '

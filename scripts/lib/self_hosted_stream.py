@@ -2,7 +2,6 @@
 import json
 import math
 import os
-import re
 import contextvars
 
 
@@ -64,8 +63,6 @@ class Guard:
         self.line_count = 0
         self.recent_lines = []
         self.block_counts = {}
-        self.recent_norm_lines = []
-        self.norm_block_counts = {}
         self.backslash = False
 
     def _finish_line(self):
@@ -80,21 +77,10 @@ class Guard:
                 self.recent_lines.pop(0)
             if len(self.recent_lines) == 4:
                 block = '\n'.join(self.recent_lines)
-                if len(block) >= 80:
+                if len(block) >= 120:
                     seen = self.block_counts.get(block, 0) + 1
                     self.block_counts[block] = seen
-                    if seen >= max(3, self.repeats // 2):
-                        raise StreamStopped('repetition', self.characters, self.byte_count)
-            norm = re.sub(r'\d+', '#', line)
-            self.recent_norm_lines.append(norm)
-            if len(self.recent_norm_lines) > 6:
-                self.recent_norm_lines.pop(0)
-            if len(self.recent_norm_lines) == 6 and len(set(self.recent_norm_lines)) >= 3:
-                nblock = '\n'.join(self.recent_norm_lines)
-                if len(nblock) >= 160:
-                    nseen = self.norm_block_counts.get(nblock, 0) + 1
-                    self.norm_block_counts[nblock] = nseen
-                    if nseen >= max(8, self.repeats):
+                    if seen >= max(6, self.repeats - 2):
                         raise StreamStopped('repetition', self.characters, self.byte_count)
 
     def feed(self, text):

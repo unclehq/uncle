@@ -1701,6 +1701,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
               'without the grammar.' % (mode, cap, tail), file=sys.stderr)
         messages.append({'role': 'user', 'content': 'That was cut off. ' + COMPACT_JSON_REQUEST})
     final = transport.strip_reasoning(final).strip()
+    given_final = answer_already_given(final, final_schema)
+    if given_final is not None:
+        if stage is not None:
+            stage.final_answer = given_final
+        return given_final, requests
     # A bounded writer is repaired only where the server said it did not enforce the schema (x-seren-schema-relaxed):
     # elsewhere an invalid reply is the driver's to retry, and only an object is worth repairing.
     relaxed = mode.endswith('_relaxed')
@@ -1738,6 +1743,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 record_cost(retry_usage)
                 usage['constraint_mode'] = mode
                 final = transport.strip_reasoning(retry).strip()
+                given_retry = answer_already_given(final, final_schema)
+                if given_retry is not None:
+                    if stage is not None:
+                        stage.final_answer = given_retry
+                    return given_retry, requests
                 try:
                     validate(final)
                 except ValueError as again:

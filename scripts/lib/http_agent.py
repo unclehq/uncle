@@ -1247,6 +1247,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     request_group = uuid.uuid4().hex
     tools = policy.tools()
     early_stops = 0
+    total_early_stops = 0
     captured_packet = None
     pending_json = None
     from self_hosted_performance import ACTIVE, REPLAY
@@ -1272,7 +1273,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 usage['_spent_usd'] = ledger.spent
 
     def request_turn(offered_tools=tools, interruptible=True):
-        nonlocal requests, early_stops
+        nonlocal requests, early_stops, total_early_stops
         cached = REPLAY.get()
         if cached is not None:
             REPLAY.set(None)
@@ -1326,8 +1327,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     # same oversized answer inside the worker first.
                     raise
                 early_stops += 1
-                max_early_stops = 3 if policy.write else 1
-                if early_stops > max_early_stops or (learned.soft and not policy.write) or time.monotonic() >= deadline:
+                total_early_stops += 1
+                max_consec = 3 if policy.write else 1
+                max_total = 6 if policy.write else 1
+                if early_stops > max_consec or total_early_stops > max_total or (learned.soft and not policy.write) or time.monotonic() >= deadline:
                     raise
                 if error.reason in ('repetition', 'answer_cap') and policy.write and os.environ.get('UNCLE_STATUS_STAGE', '') in ('implementation-investigate', 'repair-investigate'):
                     messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
@@ -1560,6 +1563,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             args_hash = hashlib.sha256(args_json.encode()).hexdigest()
             res_hash = hashlib.sha256(result.encode()).hexdigest()
             if name in ('write_file', 'edit_file') and not tool_failed:
+                early_stops = 0
                 seen_reads.clear()
                 seen_bash.clear()
                 stale_read_turns = 0

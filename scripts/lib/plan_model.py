@@ -770,6 +770,12 @@ def block_of(model, node):
 
 def typed_row(kind, flat):
     fields = {f[0]: f for f in ROW_KINDS[kind]}
+    flat = dict(flat)
+    if kind == 'behavior' and 'state' in flat and 'state' not in fields:
+        state = str(flat.pop('state') or '').strip()
+        if state:
+            trig = str(flat.get('trigger') or '').strip()
+            flat['trigger'] = ('[%s] %s' % (state, trig)) if trig and state.lower() not in trig.lower() else (trig or state)
     row = {'id': flat.get('id') or ''}
     for field, spec in fields.items():
         value = flat.get(field, '')

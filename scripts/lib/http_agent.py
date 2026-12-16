@@ -1395,12 +1395,16 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate')
+        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate', 'requirements-investigate')
                            or stage_name.startswith('execute-checklist-worker-')) else 5
         if (not write_nudged and policy.write and writes_done == 0 and (seen_reads or seen_bash)
                 and not policy.drafts and not policy.draft_errors and turn_number >= nudge_turn and turns >= 6):
             write_nudged = True
-            if stage_name == 'project-plan-investigate':
+            if stage_name == 'requirements-investigate':
+                messages.append({'role': 'user', 'content': 'Stop listing directories or running `ls -la`. Read `.uncle/docs/REQUIREMENTS.md` '
+                                 '(if not already read) and immediately write a concise, direct `.uncle/workflow/requirements-investigation.md` '
+                                 'sticking strictly to the stated user requirements (no unrequested extra features).'})
+            elif stage_name == 'project-plan-investigate':
                 messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
                                  'interpretation — write BOTH `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '
                                  'in ONE parallel turn (~100-140 lines, under 6 KB total, crisp 1-line table rows, terse prose) with a single '
@@ -1430,7 +1434,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'ALWAYS create `playwright.config.js` in your first batch (with `webServer`, `timeout: 5000`, `expect: { timeout: 2000 }`), '
                                  'use matching `data-testid` attributes or `getByRole(\'button\', { name: \'...\', exact: true })` (NEVER substring `button:has-text("+")`), '
                                  'keep selectors consistent between UI and tests, mentally verify every test expectation before writing so tests pass on the first run, and keep tests concise '
-                                 '(5-7 focused tests per file with UNIQUE titles, under 70 lines each, no duplicates; for keyboard tests use `page.keyboard.type(...)` or `press` matching `event.key`). Then run ONE combined bash call: '
+                                 '(5-7 focused tests per file with UNIQUE titles, under 70 lines each, no duplicates; for keyboard tests use `page.keyboard.type(...)` or `press` matching `event.key`). '
+                                 'Keep domain state flat and simple; if any test fails, apply all fixes together in ONE turn and re-run ONLY the failing suite (`npx vitest run` or `npx playwright test --reporter=line`, never `| tail`/`| head`). '
+                                 'Then run ONE combined bash call: '
                                  '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test --reporter=line` '
                                  '(WITHOUT `head`/`tail`, NEVER `npx playwright install`, and never re-run `npm install` on subsequent fix runs). Once build, vitest, and playwright pass, immediately write '
                                  '`.uncle/workflow/implementation-notes-investigation.md` and stop (do NOT spend turns on manual defect-injection/mutation scratch copies).'})

@@ -1300,7 +1300,7 @@ def publish_records(plan, root='.', model=None, stage=None):
         plan = dict(plan, narrative=render(model)) if plan.get('narrative') else plan
     errors, _ = validate(model, root=root)
     if errors:
-        raise PlanError(errors[0])
+        raise PlanError('; '.join(errors))
     return dict(plan, **{key: model[key] for key in ('title', 'intro', 'sections')})
 
 

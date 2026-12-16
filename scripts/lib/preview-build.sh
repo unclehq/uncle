@@ -119,7 +119,15 @@ preview_build_model() {
 # default) never does.
 PREVIEW_DEFER_NOTED=0
 preview_build_defer() {
-    local mode="${WORKFLOW_PREVIEW_BUILD_DEFER:-0}"
+    local mode="${WORKFLOW_PREVIEW_BUILD_DEFER:-}"
+    if [[ -z "$mode" ]] && declare -f uncle_config_get > /dev/null; then
+        case "$(uncle_config_get misc.preview_defer)" in
+            auto) mode=auto ;;
+            true|True|TRUE|1) mode=1 ;;
+            false|False|FALSE|0) mode=0 ;;
+        esac
+    fi
+    mode="${mode:-0}"
     [[ "$mode" != 0 ]] || return 1
     [[ -s .uncle/docs/PROJECT_PLAN.md || -s PROJECT_PLAN.md ]] && return 1
     if [[ "$mode" != 1 ]]; then

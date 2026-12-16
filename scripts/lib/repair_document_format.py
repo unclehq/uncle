@@ -228,6 +228,9 @@ _IMPL_HEADING = re.compile(
 def _normalize_implementation_table(text):
     """Convert a Markdown table (`| Step | Owns | Depends on |`) under Implementation order
     into canonical numbered `N. Title — Owns: ... — Depends on: ...` lines that plan_steps parses."""
+    import plan_steps
+    if any(step.get('owns') for step in plan_steps.extract(text)):
+        return text, None
     match = _IMPL_HEADING.search(text)
     if not match:
         return text, None

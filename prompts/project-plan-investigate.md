@@ -102,7 +102,10 @@ The Verification commands block must reach every required automated check,
 including browser checks when applicable. Automated local browsers and test
 servers are allowed. Commands must run unattended, fail on missing mandatory
 dependencies or skipped mandatory checks, and require no live third-party
-service unless requirements explicitly demand one. List interactive checks
+service unless requirements explicitly demand one. Write direct shell commands
+(for example, `npm install`, `npm run build`, `npm test`, `npx playwright test`)
+without wrapping them in `sh -c '...'`, `bash -c '...'`, or shell command
+substitutions (`$(...)`). List interactive checks
 and unresolved prerequisites separately in the manual-test strategy.
 Identify the test, fixture, helper, configuration, and source-oracle paths that
 the plan will freeze during verification. Keep generated test outputs outside

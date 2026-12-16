@@ -1303,8 +1303,13 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         if packet is not None or (captured and not feedback):
                             return {'choices': [{'message': {'role': 'assistant', 'content': packet or content},
                                                  'finish_reason': 'stop'}], 'usage': {}, '_captured_stop': True}
-                    messages.append({'role': 'user', 'content': 'The output budget was exceeded. Return only the final '
-                                     'deliverable now. Reuse completed work; do not regenerate a valid document.'})
+                    if policy.write:
+                        messages.append({'role': 'user', 'content': 'That single turn exceeded the per-turn output budget and was discarded. '
+                                         'Continue implementing the remaining required files using smaller, concise write_file/edit_file calls '
+                                         '(write 1-3 concise files per turn; do not duplicate functions or stop early).'})
+                    else:
+                        messages.append({'role': 'user', 'content': 'The output budget was exceeded. Return only the final '
+                                         'deliverable now. Reuse completed work; do not regenerate a valid document.'})
                     if not policy.write and not policy.shell:
                         offered_tools = None
                     continue
@@ -1364,9 +1369,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             write_nudged = True
             messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
                              'You already have the required context — immediately create or edit the required files '
-                             'with write_file/edit_file now. Batch independent write_file calls in parallel in the '
-                             'same turn, and keep test files concise (one clear test per requirement/invariant, '
-                             'no redundant duplicate tests).'})
+                             'with write_file/edit_file now. Batch 2-4 concise write_file calls in parallel per turn, '
+                             'avoid duplicate definitions, and keep test files concise (one clear test per '
+                             'requirement/invariant, no redundant duplicate tests).'})
         if not warned and turns > 6 and turns - turn_number == 3:
             warned = True
             messages.append({'role': 'user', 'content': 'You have 3 tool turns left. Stop investigating now. Use them to produce '

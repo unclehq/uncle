@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 import contextvars
 
 
@@ -63,6 +64,38 @@ class Guard:
         self.line_count = 0
         self.recent_lines = []
         self.block_counts = {}
+        self.recent_norm_lines = []
+        self.norm_block_counts = {}
+        self.backslash = False
+
+    def _finish_line(self):
+        line = self.line.strip()
+        self.line_count = self.line_count + 1 if line == self.previous_line else 1
+        self.previous_line, self.line = line, ''
+        if len(line) >= 16 and self.line_count >= self.repeats:
+            raise StreamStopped('repetition', self.characters, self.byte_count)
+        if line:
+            self.recent_lines.append(line)
+            if len(self.recent_lines) > 4:
+                self.recent_lines.pop(0)
+            if len(self.recent_lines) == 4:
+                block = '\n'.join(self.recent_lines)
+                if len(block) >= 80:
+                    seen = self.block_counts.get(block, 0) + 1
+                    self.block_counts[block] = seen
+                    if seen >= max(3, self.repeats // 2):
+                        raise StreamStopped('repetition', self.characters, self.byte_count)
+            norm = re.sub(r'\d+', '#', line)
+            self.recent_norm_lines.append(norm)
+            if len(self.recent_norm_lines) > 6:
+                self.recent_norm_lines.pop(0)
+            if len(self.recent_norm_lines) == 6 and len(set(self.recent_norm_lines)) >= 3:
+                nblock = '\n'.join(self.recent_norm_lines)
+                if len(nblock) >= 160:
+                    nseen = self.norm_block_counts.get(nblock, 0) + 1
+                    self.norm_block_counts[nblock] = nseen
+                    if nseen >= max(8, self.repeats):
+                        raise StreamStopped('repetition', self.characters, self.byte_count)
 
     def feed(self, text):
         self.byte_count += len(text.encode('utf-8'))
@@ -72,23 +105,20 @@ class Guard:
             if self.spaces >= self.whitespace_limit:
                 raise StreamStopped('whitespace', self.characters, self.byte_count)
             self.tail = (self.tail + char)[-256 * self.repeats:]
-            if char == '\n':
-                line = self.line.strip()
-                self.line_count = self.line_count + 1 if line == self.previous_line else 1
-                self.previous_line, self.line = line, ''
-                if len(line) >= 16 and self.line_count >= self.repeats:
-                    raise StreamStopped('repetition', self.characters, self.byte_count)
-                if line:
-                    self.recent_lines.append(line)
-                    if len(self.recent_lines) > 4:
-                        self.recent_lines.pop(0)
-                    if len(self.recent_lines) == 4:
-                        block = '\n'.join(self.recent_lines)
-                        if len(block) >= 80:
-                            seen = self.block_counts.get(block, 0) + 1
-                            self.block_counts[block] = seen
-                            if seen >= max(3, self.repeats // 2):
-                                raise StreamStopped('repetition', self.characters, self.byte_count)
+            if self.backslash:
+                self.backslash = False
+                if char == 'n':
+                    # JSON-escaped newline inside streamed tool-call arguments.
+                    if self.line.endswith('\\'):
+                        self.line = self.line[:-1]
+                    self._finish_line()
+                    continue
+                self.line = (self.line + char)[-4096:]
+            elif char == '\\':
+                self.backslash = True
+                self.line = (self.line + char)[-4096:]
+            elif char == '\n':
+                self._finish_line()
             else:
                 self.line = (self.line + char)[-4096:]
             # Chunk detection is independent of SSE/token boundaries. Short

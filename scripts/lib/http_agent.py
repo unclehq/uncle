@@ -1326,8 +1326,14 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 max_early_stops = 3 if policy.write else 1
                 if early_stops > max_early_stops or (learned.soft and not policy.write) or time.monotonic() >= deadline:
                     raise
-                messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
-                                 '. Continue from the existing files. Use compact output; do not repeat completed work.'})
+                if error.reason in ('repetition', 'answer_cap') and policy.write:
+                    messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
+                                     ' because a file or tool call grew too long or repeated blocks. Continue from the existing files: '
+                                     'write a much shorter, concise file (under 80 lines, 6-8 focused tests with no duplicate cases or verbose SVG paths), '
+                                     'and batch small remaining files together.'})
+                else:
+                    messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
+                                     '. Continue from the existing files. Use compact output; do not repeat completed work.'})
 
     def steer(note, identifier):
         messages.append({'role': 'user', 'content': note})
@@ -1542,6 +1548,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 stale_read_turns = 0
                 all_stale_reads = False
                 writes_done += 1
+                if stage_name == 'implementation-investigate' and name == 'write_file' and writes_done == 1 and len(calls) == 1:
+                    result += '\n[tip: batch 3-5 independent write_file calls in parallel in your next turn to finish faster]'
                 if name == 'edit_file':
                     ekey = (arguments.get('path', ''), args_hash)
                     seen_edits[ekey] = seen_edits.get(ekey, 0) + 1

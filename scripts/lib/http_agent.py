@@ -557,6 +557,35 @@ COMPACT_JSON_REQUEST = ('Work is finished. Return only the final JSON object mat
                         'command per line), never replace it with a space.')
 
 
+def _close_unclosed_json(candidate):
+    """If candidate is valid up to EOF except for 1-4 missing trailing ]/}, return it closed; else None."""
+    if not candidate.startswith('{'):
+        return None
+    stack, in_str, esc = [], False, False
+    for ch in candidate:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == '{':
+                stack.append('}')
+            elif ch == '[':
+                stack.append(']')
+            elif ch in '}]':
+                if not stack or stack[-1] != ch:
+                    return None
+                stack.pop()
+    if in_str or not stack or len(stack) > 4:
+        return None
+    return candidate + ''.join(reversed(stack))
+
+
 def answer_already_given(text, schema):
     """The final JSON, as a string, when the model's last message already is a valid answer; else None.
 
@@ -582,12 +611,15 @@ def answer_already_given(text, schema):
     except ValueError:
         pass
     for candidate in candidates:
-        try:
-            value = json.loads(candidate)
-            conforms(value, schema)
-        except ValueError:
-            continue
-        return json.dumps(value, ensure_ascii=False)
+        for attempt in (candidate, _close_unclosed_json(candidate)):
+            if not attempt:
+                continue
+            try:
+                value = json.loads(attempt)
+                conforms(value, schema)
+            except ValueError:
+                continue
+            return json.dumps(value, ensure_ascii=False)
     return None
 
 
@@ -1323,7 +1355,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
 
     def repair_answer(draft, error):
         learned.retried = True
-        relative = '.uncle/workflow/http-answer-repair.json'
+        stage_tag = re.sub(r'[^A-Za-z0-9._-]+', '-', os.environ.get('UNCLE_STATUS_STAGE', '')).strip('-')
+        relative = ('.uncle/workflow/http-answer-repair-%s.json' % stage_tag) if stage_tag else '.uncle/workflow/http-answer-repair.json'
         repair = Policy(policy.root, write=True, writable=[relative], drafts={relative: validate})
         path = repair.root / relative
         repair.drafts[path], repair.draft_errors[path] = draft, str(error)

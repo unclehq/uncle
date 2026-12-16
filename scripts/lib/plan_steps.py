@@ -113,7 +113,7 @@ def paths(value, dropped=None):
 
 def references(value):
     value = re.split(r'\.\s|\.$', plain(value), maxsplit=1)[0]
-    if re.match(r'^(?:none|n/a|nothing)\b', value, re.I):
+    if re.match(r'^(?:none|n/a|nothing)\b', value, re.I) or re.search(r'\d+\s*(?:→|->)\s*\d+', value):
         return []
     result = []
     for match in re.finditer(PREFIX + '(' + LABEL + r')(?:\s*-\s*(' + LABEL + r'))?', value, re.I):

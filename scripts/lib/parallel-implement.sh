@@ -496,10 +496,13 @@ early_checklist_beside_review_finish() {
 
 # $STATE_DIR/early-checklist/{reused,reduced}.json written, when at least one may be.
 early_checklist_reuse_prepare() {
-    local dir="$STATE_DIR/early-checklist" final="$STATE_DIR/documents/MANUAL_CHECKLIST.json" fingerprint
+    local dir="$STATE_DIR/early-checklist" final="$STATE_DIR/documents/MANUAL_CHECKLIST.json" fingerprint reuse_decisive=""
     [[ -s "$dir/manifest.json" && -s "$dir/workers.json" && -s "$final" ]] || return 1
     fingerprint="$(python3 -B "$ROOT/scripts/lib/tree_fingerprint.py" --app "$PWD" 2> /dev/null)" || return 1
-    python3 -B "$ROOT/scripts/lib/early_checklist.py" plan "$final" "$dir/manifest.json" "$dir/workers.json" "$fingerprint" \
+    if declare -F uncle_config_get > /dev/null; then
+        reuse_decisive="$(uncle_config_get misc.checklist_reuse_decisive)"
+    fi
+    UNCLE_CHECKLIST_REUSE_DECISIVE="$reuse_decisive" python3 -B "$ROOT/scripts/lib/early_checklist.py" plan "$final" "$dir/manifest.json" "$dir/workers.json" "$fingerprint" \
         "$dir/reused.json" "$dir/reduced.json"
 }
 

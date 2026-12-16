@@ -11,9 +11,12 @@ dependency that is not assigned to you.
 
 ## Browser checks
 
-Do NOT run `curl` on a client-rendered SPA URL (it only returns an empty HTML shell).
-On your first turn, run ONE compact Playwright script via `bash` from the project root using a
-**single-quoted heredoc** (NEVER `node -e "..."` with double quotes, which breaks on bash escaping!):
+Do NOT read source files (`src/*`, `tests/*`) and do NOT run `curl` on a client-rendered SPA URL
+(it only returns an empty HTML shell). On your VERY FIRST turn, run ONE concise (~30-45 lines)
+Playwright script via `bash` from the project root using a **single-quoted heredoc** (NEVER
+`node -e "..."` with double quotes, which breaks on bash escaping!). For physical keyboard events,
+always send ASCII keys (`'+'`, `'-'`, `'*'`, `'/'`, `'Enter'`, `'Escape'`), never Unicode symbols
+like `'÷'` or `'×'`:
 
 ```sh
 NODE_PATH="$PWD/node_modules" node <<'EOF'

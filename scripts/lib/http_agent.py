@@ -586,6 +586,33 @@ def _close_unclosed_json(candidate):
     return candidate + ''.join(reversed(stack))
 
 
+def _infer_row_kind(block):
+    """Map a list-valued or missing row_kind to the matching plan_model ROW_KINDS key when unambiguous."""
+    try:
+        import plan_model
+        rk_map = plan_model.ROW_KINDS
+    except Exception:
+        return None
+    rk = block.get('row_kind')
+    if isinstance(rk, str) and rk in rk_map:
+        return rk
+    cols = set()
+    if isinstance(rk, list):
+        cols.update(str(c).strip() for c in rk if isinstance(c, str))
+    rows = block.get('rows')
+    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        cols.update(rows[0].keys())
+    cols.discard('id')
+    if not cols:
+        return None
+    best, best_score = None, 0
+    for name, spec in rk_map.items():
+        fields = {f[0] for f in spec}
+        if cols <= fields and len(cols) > best_score:
+            best, best_score = name, len(cols)
+    return best
+
+
 def _normalize_sections_structure(value):
     """Lift nested sections out of blocks and fold orphan blocks back into their preceding section."""
     if not isinstance(value, dict) or not isinstance(value.get('sections'), list):
@@ -613,8 +640,11 @@ def _normalize_sections_structure(value):
                     lifted.append(blk)
                 elif isinstance(blk, dict):
                     b = dict(blk)
-                    if 'rows' in b and 'row_kind' in b and b.get('kind') != 'rows':
+                    if 'rows' in b and ('row_kind' in b or b.get('kind') == 'rows'):
                         b['kind'] = 'rows'
+                        inferred = _infer_row_kind(b)
+                        if inferred:
+                            b['row_kind'] = inferred
                     elif 'steps' in b and b.get('kind') != 'steps':
                         b['kind'] = 'steps'
                     kept.append(b)
@@ -1533,6 +1563,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     parsed = json.loads(attempt)
                 except ValueError:
                     continue
+                parsed = _normalize_packet_for_schema(parsed, final_schema)
                 prepared = json.dumps(parsed, indent=2, ensure_ascii=False)
                 break
             else:

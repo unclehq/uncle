@@ -1235,13 +1235,12 @@ def _run_http_agent(side, values, prompt, root, allow_shell=True, usage=None, sc
                                                                 protected, require_dispositions)
     turns = int(turns or values.get('max_turns') or 80)
     stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
-    if side == 'reviewer' and (
-        (stage_name.startswith('test-review-worker-') and stage_name.endswith('-investigate'))
-        or stage_name == 'manual-checklist-review-worker-reconcile'
-    ):
+    if side == 'reviewer' and stage_name.startswith('test-review-worker-') and stage_name.endswith('-investigate'):
+        turns = min(turns, 6)
+    elif side == 'reviewer' and stage_name == 'manual-checklist-review-worker-reconcile':
         turns = min(turns, 10)
     elif stage_name.startswith('execute-checklist-worker-'):
-        turns = min(turns, 12)
+        turns = min(turns, 8)
     if os.environ.get('UNCLE_STEERING') != '1' or side == 'reviewer':
         return run_agent(values, request, policy, limit, turns=turns, usage=usage, final_schema=schema, final_name=name,
                          read_cache=read_cache, seconds=seconds, side=side)

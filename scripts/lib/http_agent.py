@@ -1393,7 +1393,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate')
                            or stage_name.startswith('execute-checklist-worker-')) else 5
         if (not write_nudged and policy.write and writes_done == 0 and (seen_reads or seen_bash)
-                and not policy.drafts and not policy.draft_errors and turn_number == nudge_turn and turns > 8):
+                and not policy.drafts and not policy.draft_errors and turn_number == nudge_turn and turns >= 6):
             write_nudged = True
             if stage_name == 'project-plan-investigate':
                 messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
@@ -1404,10 +1404,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'config, and test file.'})
             elif stage_name.startswith('execute-checklist-worker-'):
                 messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, or .uncle/workflow/. '
-                                 'You already have the driver-supplied URL and your assigned checks — immediately run ONE inline '
-                                 'Playwright script via bash from the project root (`node --input-type=module -e "import { chromium } from \'playwright\'; ..."` '
-                                 'or `NODE_PATH="$PWD/node_modules" node /tmp/probe.cjs` — NEVER bare `import ... from \'playwright\'` inside `/tmp/*.mjs`!) '
-                                 'that executes ALL assigned checks in one browser session and prints a compact JSON summary (NEVER pipe through head/tail/sed). '
+                                 'You already have the driver-supplied URL and your assigned checks — immediately run ONE single '
+                                 'Playwright script via bash from the project root (`NODE_PATH="$PWD/node_modules" node -e "const { chromium } = require(\'playwright\'); ..."` '
+                                 'with `page.setDefaultTimeout(3000);` so wrong selectors fail in 3s instead of 30s!) '
+                                 'that inspects the DOM once AND executes ALL assigned checks in that same browser session, printing compact JSON '
+                                 '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check). '
                                  'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
             else:
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view`. '
@@ -1415,8 +1416,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'in 2-3 parallel batches of 3-5 concise write_file calls per turn. Stick strictly to the files named in the plan (do not invent extra helper modules), '
                                  'ensure stylesheets are imported in `src/main.jsx`, '
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
-                                 'keep selectors consistent between UI and tests, and keep each test file concise (6-8 focused tests with UNIQUE titles, '
-                                 'under 90 lines, no duplicates). Then run ONE combined bash call: '
+                                 'set `timeout: 5000, expect: { timeout: 2000 }` in `playwright.config.js`, '
+                                 'keep selectors consistent between UI and tests, double-check arithmetic expected values, and keep each test file concise '
+                                 '(6-8 focused tests with UNIQUE titles, under 90 lines, no duplicates). Then run ONE combined bash call: '
                                  '`npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test` '
                                  '(WITHOUT `head`/`tail` and NEVER `npx playwright install`). Once it passes, immediately write '
                                  '`.uncle/workflow/implementation-notes-investigation.md` and stop.'})

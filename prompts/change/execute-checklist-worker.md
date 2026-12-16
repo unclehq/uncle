@@ -29,7 +29,8 @@ page, and name the observed and expected values.
 ### Browser-lane efficiency
 
 When this lane contains more than one browser check, inspect the page once,
-then use one browser process, one context, one page, and one temporary script
+then use one browser process, one context, one page (with `page.setDefaultTimeout(3000)`
+so a wrong selector fails in 3s instead of hanging 30s), and one temporary script
 to perform all assigned sequences in order. Collect structured observations in
 that script and write the packet when it finishes; do not reopen the page,
 reprint the DOM, create a fresh browser, or take exploratory screenshots for

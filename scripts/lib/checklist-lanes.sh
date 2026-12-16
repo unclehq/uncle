@@ -74,7 +74,7 @@ from pathlib import Path
 prompt_path = Path(sys.argv[1])
 assigned = set(sys.argv[2].split())
 text = prompt_path.read_text(encoding='utf-8')
-m = re.search(r'Read only `([^`]+MANUAL_CHECKLIST[^`]*\.json)`', text)
+m = re.search(r'Read only `([^`]+\.json)` for checklist rows', text)
 if m:
     src = Path(m.group(1))
     if src.is_file():
@@ -82,7 +82,7 @@ if m:
         rows = [c for c in data.get('checks', []) if isinstance(c, dict) and c.get('id') in assigned]
         if rows:
             text = re.sub(
-                r'Read only `[^`]+MANUAL_CHECKLIST[^`]*\.json`[^\n]*',
+                r'Read only `[^`]+\.json` for checklist rows[^\n]*',
                 'Your assigned check rows are embedded below as JSON. Do not read MANUAL_CHECKLIST.json or execute any unassigned check ID.',
                 text,
             )

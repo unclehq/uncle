@@ -16,8 +16,12 @@ Before you write a browser script, read the real page: load it and print its DOM
 guess class names or structure. Do NOT call `write_file` to create helper
 scripts inside the repository (only your private delivery packet path is
 writable; writing `.uncle/tests/*` or repo files fails with `path is not
-writable`). Run Playwright checks inline via `bash` (`node --input-type=module -e '...'`
-or a temp file under `/tmp/`). If a script fails because its own selector or
+writable). Run Playwright checks inline via `bash` from the project root using
+`node --input-type=module -e "import { chromium } from 'playwright'; ..."` or
+`NODE_PATH="$PWD/node_modules" node /tmp/probe.cjs` (if you write an ESM file under
+`/tmp/`, NEVER use bare `'playwright'` — import `./node_modules/playwright/index.mjs`
+from `process.cwd()` or use `createRequire(process.cwd() + '/package.json')('playwright')`).
+If a script fails because its own selector or
 setup is wrong, correct the script (at most twice) -- that is not an application
 defect. Record FAIL only for an application behavior you verified against the
 page, and name the observed and expected values.

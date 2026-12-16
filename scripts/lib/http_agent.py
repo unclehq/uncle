@@ -1370,6 +1370,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     warned = False
     draft_nudges = 0
     failed_call_counts = {}
+    failed_bash_res = {}
     seen_reads = {}
     seen_bash = {}
     seen_edits = {}
@@ -1398,10 +1399,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'config, and test file.'})
             elif stage_name.startswith('execute-checklist-worker-'):
                 messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, or .uncle/workflow/. '
-                                 'You already have the driver-supplied URL and MANUAL_CHECKLIST.json — immediately write and run '
-                                 'ONE inline Playwright script under /tmp/ that executes ALL your assigned checks in one browser '
-                                 'session and prints a compact JSON summary (NEVER pipe through head/tail/sed). Then call write_file '
-                                 'ONCE with the complete JSON packet to the exact delivery path and stop.'})
+                                 'You already have the driver-supplied URL and your assigned checks — immediately run ONE inline '
+                                 'Playwright script via bash from the project root (`node --input-type=module -e "import { chromium } from \'playwright\'; ..."` '
+                                 'or `NODE_PATH="$PWD/node_modules" node /tmp/probe.cjs` — NEVER bare `import ... from \'playwright\'` inside `/tmp/*.mjs`!) '
+                                 'that executes ALL assigned checks in one browser session and prints a compact JSON summary (NEVER pipe through head/tail/sed). '
+                                 'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
             else:
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view`. '
                                  'You already have the approved plan — immediately create the required files (including `.uncle/launch.json`) '
@@ -1617,8 +1619,17 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         '\n[note: this exact tool call already failed with the same result; '
                         'do not repeat it — try a different approach or move on to remaining work.]'
                     )
-            if (name in ('read_file', 'list_dir', 'grep') or tool_failed) and len(args_json) <= 2048:
-                observations.append([name, arguments, res_hash])
+                if name == 'bash':
+                    failed_bash_res[res_hash] = failed_bash_res.get(res_hash, 0) + 1
+                    if failed_bash_res[res_hash] >= 2:
+                        dup_action_msg = (
+                            'STOP: your last bash commands failed with the exact same error output. '
+                            'Read the error carefully and fix the root cause (for Playwright scripts, run from the project root with '
+                            '`node --input-type=module -e "import { chromium } from \'playwright\'; ..."` or `NODE_PATH="$PWD/node_modules" node /tmp/probe.cjs`, '
+                            'NOT bare `import` from `/tmp/*.mjs`). Do NOT retry the same failing script under a new filename.'
+                        )
+            if name in ('read_file', 'list_dir', 'grep') or tool_failed:
+                observations.append([name, args_hash if len(args_json) > 2048 else arguments, res_hash])
                 if not tool_failed and name in ('read_file', 'list_dir', 'grep'):
                     rkey = (name, args_json)
                     if seen_reads.get(rkey) == res_hash:

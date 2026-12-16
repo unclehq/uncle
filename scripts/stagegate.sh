@@ -3556,6 +3556,13 @@ run_manual_checklist_panel() {
         fi
         [[ "$mode" != draft ]] || inputs='`.uncle/workflow/documents/ADVERSARIAL_REVIEW.json`'
         printf '\n## Canonical inputs (binding)\n\nRead only these canonical JSON artifacts: `.uncle/workflow/documents/REQUIREMENTS_INTERPRETATION.json`, `.uncle/workflow/documents/PROJECT_PLAN.json`, `.uncle/workflow/documents/UPDATED_PROJECT_PLAN.json`, %s, plus the completed driver record `.uncle/workflow/green-check.tsv`. Do not inspect any rendered Markdown view or enumerate directories.\n\nTreat the driver record as authoritative for dependency, build, unit, and automated-browser commands: cite it rather than proposing those commands again. Never require or mention Git history, commits, a prior revision, or a historical diff in any check field.\n\n## Assigned checklist lens\n\nFocus only on **%s**. Use IDs only in %s; no other worker owns that range.\n' "$inputs" "$lens" "$range" >> "$prompt"
+        local max_per_lens=""
+        if declare -f uncle_config_get > /dev/null; then
+            max_per_lens="$(uncle_config_get misc.checklist_max_per_lens)"
+        fi
+        if [[ "$max_per_lens" =~ ^[1-9][0-9]*$ ]]; then
+            printf '\nProduce at most %s high-signal, non-redundant live checks for your lens (merge overlapping observations into one check).\n' "$max_per_lens" >> "$prompt"
+        fi
         [[ "$mode" != draft ]] || python3 -B "$ROOT/scripts/lib/checklist_draft_prompt.py" "$prompt" || return 1
         ( UNCLE_NONINTERACTIVE=1 run_codex_review "$prompt" "$output" "manual-checklist-review-worker-${tag}$lens" < /dev/null ) \
             > "$LOG_DIR/manual-checklist-worker-${tag}$lens.log" 2>&1 &
@@ -3579,6 +3586,30 @@ run_manual_checklist_panel() {
     # question after seeing a stale rendered checklist.  Validate each compact
     # packet independently and give only that worker one explicit correction;
     # healthy packets stay intact and the full panel is never needlessly rerun.
+    local max_per_lens_trim=""
+    if declare -f uncle_config_get > /dev/null; then
+        max_per_lens_trim="$(uncle_config_get misc.checklist_max_per_lens)"
+    fi
+    if [[ "$max_per_lens_trim" =~ ^[1-9][0-9]*$ ]]; then
+        python3 -B - "$directory" "$max_per_lens_trim" $lenses <<'PY' 2>/dev/null || true
+import json, sys
+from pathlib import Path
+directory, cap = Path(sys.argv[1]), int(sys.argv[2])
+for lens in sys.argv[3:]:
+    p = directory / f'{lens}.json'
+    if not p.is_file(): continue
+    d = json.loads(p.read_text(encoding='utf-8'))
+    checks = d.get('checks')
+    if isinstance(checks, list) and len(checks) > cap:
+        kept = checks[:cap]
+        kept_ids = {c.get('id') for c in kept if isinstance(c, dict)}
+        for c in kept:
+            if isinstance(c, dict) and isinstance(c.get('depends_on'), list):
+                c['depends_on'] = [dep for dep in c['depends_on'] if dep in kept_ids and dep != c.get('id')]
+        d['checks'] = kept
+        p.write_text(json.dumps(d, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+PY
+    fi
     python3 "$ROOT/scripts/lib/manual_checklist_packets.py" "$directory" "$target" $lenses || return 1
     if [[ "$mode" == draft ]]; then
         python3 "$ROOT/scripts/lib/checklist_document.py" --validate-json "$target" || return 1

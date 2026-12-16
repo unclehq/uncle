@@ -1412,7 +1412,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             else:
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view`. '
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
-                                 'in 2-3 parallel batches of 3-5 concise write_file calls per turn. Ensure stylesheets are imported in `src/main.jsx`, '
+                                 'in 2-3 parallel batches of 3-5 concise write_file calls per turn. Stick strictly to the files named in the plan (do not invent extra helper modules), '
+                                 'ensure stylesheets are imported in `src/main.jsx`, '
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
                                  'keep selectors consistent between UI and tests, and keep each test file concise (6-8 focused tests with UNIQUE titles, '
                                  'under 90 lines, no duplicates). Then run ONE combined bash call: '

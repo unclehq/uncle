@@ -77,10 +77,10 @@ class Guard:
                 self.recent_lines.pop(0)
             if len(self.recent_lines) == 4:
                 block = '\n'.join(self.recent_lines)
-                if len(block) >= 120:
+                if len(block) >= 160:
                     seen = self.block_counts.get(block, 0) + 1
                     self.block_counts[block] = seen
-                    if seen >= max(6, self.repeats - 2):
+                    if seen >= max(10, self.repeats + 2):
                         raise StreamStopped('repetition', self.characters, self.byte_count)
 
     def feed(self, text):

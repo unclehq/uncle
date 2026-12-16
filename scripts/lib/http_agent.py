@@ -1424,6 +1424,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'in 2 parallel batches of 5-6 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files and features in the plan '
                                  '(keep each module lean — 40-80 lines — and do NOT invent unrequested features or extra helper modules), '
                                  'ensure stylesheets are imported in `src/main.jsx`, render repeated button/control lists via `.map(...)` so every button label matches its handler and no control is omitted, ensure every imported symbol exists, '
+                                 'in React `useEffect(..., [])` keyboard listeners use `useReducer` `dispatch` or functional `setState(prev => ...)` (never capture stale state!), '
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
                                  'set `test: { include: [\'**/*.test.{js,jsx,ts,tsx}\'] }` in `vite.config.js`/`vitest.config.js` so Vitest never collects Playwright `*.spec.*` files, '
                                  'ALWAYS create `playwright.config.js` in your first batch (with `webServer`, `timeout: 5000`, `expect: { timeout: 2000 }`), '

@@ -1352,11 +1352,18 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     failed_call_counts = {}
     seen_reads = {}
     stale_read_turns = 0
+    writes_done = 0
+    write_nudged = False
     for turn_number in range(0 if schema_first else turns):
         # Tell the model when its budget is nearly spent.  A repair stage ran all of its
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
+        if not write_nudged and policy.write and writes_done == 0 and turn_number == 5 and turns > 8:
+            write_nudged = True
+            messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
+                             'You already have the required context — immediately create or edit the required files '
+                             'with write_file/edit_file now.'})
         if not warned and turns > 6 and turns - turn_number == 3:
             warned = True
             messages.append({'role': 'user', 'content': 'You have 3 tool turns left. Stop investigating now. Use them to produce '
@@ -1488,6 +1495,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 seen_reads.clear()
                 stale_read_turns = 0
                 all_stale_reads = False
+                if name in ('write_file', 'edit_file'):
+                    writes_done += 1
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, hashlib.sha256(result.encode()).hexdigest()))
             args_json = json.dumps(arguments, sort_keys=True)

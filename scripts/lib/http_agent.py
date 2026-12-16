@@ -1397,8 +1397,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # keeps investigating.
         nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate', 'requirements-investigate')
                            or stage_name.startswith('execute-checklist-worker-')) else 5
-        if (not write_nudged and policy.write and writes_done == 0 and (seen_reads or seen_bash)
-                and not policy.drafts and not policy.draft_errors and turn_number >= nudge_turn and turns >= 6):
+        if (not write_nudged and policy.write and (writes_done == 0 or stage_name == 'project-plan-investigate')
+                and (seen_reads or seen_bash) and not policy.drafts and not policy.draft_errors and turn_number >= nudge_turn and turns >= 6):
             write_nudged = True
             if stage_name == 'requirements-investigate':
                 messages.append({'role': 'user', 'content': 'Stop listing directories or running `ls -la`. Read `.uncle/docs/REQUIREMENTS.md` '

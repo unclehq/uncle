@@ -1459,6 +1459,13 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 raise ValueError('Model returned no final text after one recovery attempt. No successful completion recorded; '
                                  'retry or select another model.')
             missing = [path for path in policy.draft_checks if path not in policy.drafts and path not in policy.draft_errors]
+            if stage in ('implementation-investigate', 'repair-investigate') and policy.write and writes_done == 0 and draft_nudges < 2 and turn_number + 1 < turns:
+                draft_nudges += 1
+                messages.extend([{'role': 'assistant', 'content': text},
+                                 {'role': 'user', 'content': 'You have not written or edited any project files yet. Do NOT write '
+                                  'implementation/repair notes yet — call write_file/edit_file now to create or update the '
+                                  'required application and test files, then verify them before giving your final notes.'}])
+                continue
             if missing and draft_nudges < 2 and turn_number + 1 < turns:
                 # The task's own deliverable is a document that was never produced (the model ended on a summary of its
                 # work). Ask for it, in the format the task describes, instead of failing a stage whose work is done.

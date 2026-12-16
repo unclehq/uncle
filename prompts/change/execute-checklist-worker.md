@@ -116,7 +116,8 @@ chat text, is the authoritative handoff; chat text is diagnostics only:
 `{"schema":"uncle.artifact/v1","kind":"checklist-execution-worker-packet","results":[{"id":"MC-1","action":"...","expected_result":"...","actual_result":"...","evidence":"...","status":"PASS","defect_reference":"None"}]}`
 
 Include one result for every assigned ID; `status` is exactly PASS, FAIL,
-BLOCKED-SETUP, BLOCKED-HUMAN, BLOCKED-IMPOSSIBLE, or NOT RUN. Do not place the
+BLOCKED-SETUP, BLOCKED-HUMAN, BLOCKED-IMPOSSIBLE, or NOT RUN. Keep each
+result field concise (1-2 sentences, concrete observed values only). Do not place the
 packet in a Markdown fence. The driver has a separate single writer that
 consumes the collated JSON and writes canonical reports.
 

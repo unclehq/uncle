@@ -1432,8 +1432,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'keep selectors consistent between UI and tests, mentally verify every test expectation before writing so tests pass on the first run, and keep tests concise '
                                  '(5-7 focused tests per file with UNIQUE titles, under 70 lines each, no duplicates; for keyboard tests use `page.keyboard.type(...)` or `press` matching `event.key`). Then run ONE combined bash call: '
                                  '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test --reporter=line` '
-                                 '(WITHOUT `head`/`tail`, NEVER `npx playwright install`, and never re-run `npm install` on subsequent fix runs). Once it passes, immediately write '
-                                 '`.uncle/workflow/implementation-notes-investigation.md` and stop.'})
+                                 '(WITHOUT `head`/`tail`, NEVER `npx playwright install`, and never re-run `npm install` on subsequent fix runs). Once build, vitest, and playwright pass, immediately write '
+                                 '`.uncle/workflow/implementation-notes-investigation.md` and stop (do NOT spend turns on manual defect-injection/mutation scratch copies).'})
         elif write_nudged and not hard_write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number >= 3 and turns > 8:
             hard_write_nudged = True
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
@@ -1661,7 +1661,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     if stage_name == 'implementation-investigate' and 'playwright test' in bkey:
                         result += ('\n[note: Playwright tests passed! If `npm run build` and `npm test` also passed, '
                                    'immediately write `.uncle/workflow/implementation-notes-investigation.md` (if not yet written) '
-                                   'and stop — do NOT refactor files or re-run passing suites.]')
+                                   'and stop — do NOT refactor files, re-run passing suites, or run manual defect-injection/mutation scratch copies.]')
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, res_hash))
             if name == 'bash':

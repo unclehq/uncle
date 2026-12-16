@@ -1405,7 +1405,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'in ONE parallel turn (~100-140 lines, under 6 KB total, crisp 1-line table rows, terse prose) with a single '
                                  'direct `## Verification commands` block (no `sh -c`) and numbered `## 12. Implementation order` '
                                  'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
-                                 'config, and test file. For a small web app, do NOT plan `.sh`/shell scripts (such as `scripts/inject-defects.sh`).'})
+                                 'config, and test file. Write sections 1-15 and `## Verification commands` ONCE and stop '
+                                 '(never restart at `## 1.`, NEVER include `npx playwright install`, and do NOT plan `.sh`/shell scripts like `scripts/inject-defects.sh` for a small web app).'})
             elif stage_name.startswith('execute-checklist-worker-'):
                 messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, or .uncle/workflow/. '
                                  'You already have the driver-supplied URL and your assigned checks — immediately run ONE single '

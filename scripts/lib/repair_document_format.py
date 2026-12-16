@@ -183,6 +183,23 @@ _VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:(?:\d+[.)][ \t]+)?(?:(?:E
 _CANONICAL_VERIFICATION = re.compile(r'^##[ \t]+Verification commands[ \t]*$', re.M | re.I)
 
 
+_SEC1_HEADING = re.compile(r'^##[ \t]+1[.)][ \t]+\S', re.M)
+
+
+def _trim_repeated_plan_restart(text):
+    """If a plan restarts from `## 1.` after already completing a Verification commands section, keep only the first complete plan."""
+    first = _SEC1_HEADING.search(text)
+    if not first:
+        return text, None
+    verif = _VERIFICATION_HEADING.search(text, first.end())
+    if not verif:
+        return text, None
+    second = _SEC1_HEADING.search(text, verif.end())
+    if not second:
+        return text, None
+    return text[:second.start()].rstrip() + '\n', 'trimmed repeated plan restart after Verification commands'
+
+
 def _dedupe_verification_sections(text):
     """Drop duplicate Verification commands sections, keeping the first fenced one."""
     matches = list(_VERIFICATION_HEADING.finditer(text))
@@ -313,10 +330,10 @@ _RULES = {
     'MANUAL_CHECKLIST.md': (_strip_preamble,),
     'VERIFICATION_REPORT.md': (_strip_preamble,),
     'PREFLIGHT_REPORT.md': (_strip_preamble,),
-    'PROJECT_PLAN.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
-    'UPDATED_PROJECT_PLAN.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
-    'project-plan-investigation.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
-    'updated-plan-investigation.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'PROJECT_PLAN.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'UPDATED_PROJECT_PLAN.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'project-plan-investigation.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'updated-plan-investigation.md': (_trim_repeated_plan_restart, _dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
 }
 
 

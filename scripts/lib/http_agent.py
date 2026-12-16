@@ -1404,26 +1404,26 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'in ONE concise pass (~150-200 lines, under 10 KB total, crisp 1-line table rows) with a single '
                                  'direct `## Verification commands` block (no `sh -c`) and numbered `## 12. Implementation order` '
                                  'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
-                                 'config, and test file.'})
+                                 'config, and test file. For a small web app, do NOT plan `.sh`/shell scripts (such as `scripts/inject-defects.sh`).'})
             elif stage_name.startswith('execute-checklist-worker-'):
                 messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, or .uncle/workflow/. '
                                  'You already have the driver-supplied URL and your assigned checks — immediately run ONE single '
                                  'Playwright script via bash from the project root (`NODE_PATH="$PWD/node_modules" node -e "const { chromium } = require(\'playwright\'); ..."` '
                                  'with `page.setDefaultTimeout(3000);` so wrong selectors fail in 3s instead of 30s!) '
                                  'that inspects the DOM once AND executes ALL assigned checks in that same browser session, printing compact JSON '
-                                 '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check). '
+                                 '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check; if a required element is missing from the DOM, record FAIL immediately instead of retrying). '
                                  'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
             else:
-                messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view`. '
+                messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view` / `mkdir -p` (`write_file` creates parent directories automatically). '
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
-                                 'in 2-3 parallel batches of 3-5 concise write_file calls per turn. Stick strictly to the files named in the plan (do not invent extra helper modules), '
-                                 'ensure stylesheets are imported in `src/main.jsx`, '
+                                 'in 2-3 parallel batches of 4-5 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files named in the plan (do not invent extra helper modules), '
+                                 'ensure stylesheets are imported in `src/main.jsx`, ensure every UI button label matches its handler and every imported symbol exists, '
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
                                  'set `timeout: 5000, expect: { timeout: 2000 }` in `playwright.config.js`, '
                                  'keep selectors consistent between UI and tests, double-check arithmetic expected values, and keep each test file concise '
                                  '(6-8 focused tests with UNIQUE titles, under 90 lines, no duplicates). Then run ONE combined bash call: '
-                                 '`npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test` '
-                                 '(WITHOUT `head`/`tail` and NEVER `npx playwright install`). Once it passes, immediately write '
+                                 '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test` '
+                                 '(WITHOUT `head`/`tail`, NEVER `npx playwright install`, and never re-run `npm install` on subsequent fix runs). Once it passes, immediately write '
                                  '`.uncle/workflow/implementation-notes-investigation.md` and stop.'})
         elif write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number == 3 and turns > 8:
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
@@ -1609,13 +1609,23 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 if (len(policy.draft_checks) == 1 and
                         set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
                     result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
+                    if stage_name == 'implementation-investigate' and writes_done > 0 and test_bash_ran:
+                        captured.add(next(iter(policy.draft_checks)))
+                        if not text:
+                            text = 'Implementation complete and verified.'
                 else:
                     delivery = os.environ.get('UNCLE_ARTIFACT_DELIVERY')
                     if delivery:
                         try:
-                            if policy.resolve(arguments.get('path'), True) == policy.resolve(delivery, True):
+                            dpath = policy.resolve(delivery, True)
+                            if policy.resolve(arguments.get('path'), True) == dpath:
                                 result += '\n[delivered: required worker packet validated and written — stop calling tools and reply with a 1-line confirmation now.]'
-                        except (ValueError, TypeError):
+                                if final_schema is not None and dpath.is_file():
+                                    dp = answer_already_given(dpath.read_text(encoding='utf-8'), final_schema)
+                                    if dp is not None:
+                                        packet = dp
+                                        text = dp
+                        except (ValueError, TypeError, OSError):
                             pass
             elif name == 'bash' and not tool_failed:
                 bkey = arguments.get('command', '')

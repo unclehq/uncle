@@ -567,7 +567,9 @@ def recheck(family, project, plan):
             raw = features(family, project, plan)
             cls = merge(floor, current)
             review, reason = review_decision(cls, raw['risk_hits'], plan_steps_and_owns(plan)[1], True, current)
-            if review != stored.get('review'):
+            if (review != stored.get('review')
+                    or reason[:300] != stored.get('review_reason')
+                    or raw.get('plan_sha') != (stored.get('features') or {}).get('plan_sha')):
                 write(project, dict(stored, review=review, review_reason=reason[:300], features=raw))
         return ''
     result = build(family, project, plan, {'class': current}, 'plan-recheck',
@@ -590,8 +592,9 @@ def plan_budget(project):
             'at most %d implementation steps and %d owned files, sharing files between related work rather than scaffolding one '
             'file per idea, and write every section tersely. For a small web app, keep the layout minimal (aim for 4-5 steps and '
             '~9-11 files total: config files, 1 entry HTML, 1 core logic file, 1 main UI component file, 1 CSS file, 1 unit test '
-            'file, 1 browser spec file, and `.uncle/launch.json` — do NOT split into extra helper/hook/probe files or bespoke '
-            'defect-injection scripts unless explicitly required) so the plan stays concise and implementation passes on the first run. '
+            'file, 1 browser spec file, and `.uncle/launch.json` — do NOT split into extra helper/hook/probe files and NEVER '
+            'plan `.sh`/shell scripts such as `scripts/inject-defects.sh` unless explicitly required, since shell scripts trigger '
+            'full adversarial review and slow the build) so the plan stays concise and implementation passes on the first run. '
             'A plan beyond %d steps or %d files is reclassified and reviewed in '
             'full, so it costs more than the budget saves.\n'
             % (PLAN_TARGET['steps'], PLAN_TARGET['files'], APP_SMALL['steps'], APP_SMALL['files']))

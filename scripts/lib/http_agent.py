@@ -1406,9 +1406,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'direct `## Verification commands` block (no `sh -c`) and numbered `## 12. Implementation order` '
                                  'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
                                  'config, and test file. Write sections 1-15 and `## Verification commands` ONCE and stop '
-                                 '(never restart at `## 1.`, NEVER include `npx playwright install`, and do NOT plan `.sh`/shell scripts like `scripts/inject-defects.sh` for a small web app).'})
+                                 '(never restart at `## 1.`, include `npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test --reporter=line`, '
+                                 'NEVER include `npx playwright install`, and do NOT plan `.sh`/shell scripts like `scripts/inject-defects.sh` for a small web app).'})
             elif stage_name.startswith('execute-checklist-worker-'):
-                messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, or .uncle/workflow/. '
+                messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, curl, or .uncle/workflow/. '
                                  'You already have the driver-supplied URL and your assigned checks — immediately run ONE single '
                                  'Playwright script via bash from the project root (`NODE_PATH="$PWD/node_modules" node -e "const { chromium } = require(\'playwright\'); ..."` '
                                  'with `page.setDefaultTimeout(3000);` so wrong selectors fail in 3s instead of 30s!) '
@@ -1418,13 +1419,13 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             else:
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view` / `mkdir -p` / `find` / `npx playwright --version` (`write_file` creates parent directories automatically). '
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
-                                 'in 2-3 parallel batches of 4-5 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files named in the plan (do not invent extra helper modules), '
+                                 'in 2 parallel batches of 5-6 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files named in the plan (do not invent extra helper modules), '
                                  'ensure stylesheets are imported in `src/main.jsx`, ensure every UI button label matches its handler and every imported symbol exists, '
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
                                  'set `timeout: 5000, expect: { timeout: 2000 }` in `playwright.config.js`, '
-                                 'keep selectors consistent between UI and tests, double-check arithmetic expected values, and keep each test file concise '
-                                 '(6-8 focused tests with UNIQUE titles, under 90 lines, no duplicates). Then run ONE combined bash call: '
-                                 '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test` '
+                                 'keep selectors consistent between UI and tests, double-check arithmetic expected values, and keep tests concise '
+                                 '(5-7 focused tests per file with UNIQUE titles, under 70 lines each, no duplicates; for keyboard tests use `page.keyboard.type(...)` or `press` matching `event.key`). Then run ONE combined bash call: '
+                                 '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test --reporter=line` '
                                  '(WITHOUT `head`/`tail`, NEVER `npx playwright install`, and never re-run `npm install` on subsequent fix runs). Once it passes, immediately write '
                                  '`.uncle/workflow/implementation-notes-investigation.md` and stop.'})
         elif write_nudged and not hard_write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number >= 3 and turns > 8:
@@ -1591,8 +1592,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 all_stale_reads = False
                 if not str(arguments.get('path', '')).lstrip('./').startswith('.uncle/'):
                     writes_done += 1
-                if stage_name == 'implementation-investigate' and name == 'write_file' and writes_done == 1 and len(calls) == 1:
-                    result += '\n[tip: batch 3-5 independent write_file calls in parallel in your next turn to finish faster]'
+                if stage_name == 'implementation-investigate' and name == 'write_file' and len(calls) == 1 and writes_done in (1, 2, 4):
+                    result += '\n[tip: batch ALL remaining files (4-6 write_file calls in parallel) in your very next turn to finish much faster]'
                 if name == 'write_file':
                     wpath = arguments.get('path', '')
                     wkey = (wpath, args_hash)
@@ -1613,7 +1614,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
                     result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
                     if ((stage_name == 'implementation-investigate' and writes_done > 0 and test_bash_ran)
-                            or (stage_name == 'project-plan-investigate' and (policy.root / '.gitignore').is_file())):
+                            or (stage_name == 'project-plan-investigate' and (policy.root / '.gitignore').is_file())
+                            or stage_name == 'requirements-investigate'):
                         captured.add(next(iter(policy.draft_checks)))
                         if not text:
                             text = 'Completed and validated.'

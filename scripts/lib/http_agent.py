@@ -1331,8 +1331,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     raise
                 early_stops += 1
                 total_early_stops += 1
-                max_consec = 3 if policy.write else 1
-                max_total = 6 if policy.write else 1
+                is_exec_worker = os.environ.get('UNCLE_STATUS_STAGE', '').startswith('execute-checklist-worker-')
+                max_consec = 1 if (not policy.write or is_exec_worker) else 3
+                max_total = 1 if (not policy.write or is_exec_worker) else 6
                 if early_stops > max_consec or total_early_stops > max_total or (learned.soft and not policy.write) or time.monotonic() >= deadline:
                     raise
                 if error.reason in ('repetition', 'answer_cap') and policy.write and os.environ.get('UNCLE_STATUS_STAGE', '') in ('implementation-investigate', 'repair-investigate'):

@@ -23,7 +23,15 @@ const { chromium } = require('playwright');
   const page = await browser.newPage();
   page.setDefaultTimeout(3000);
   await page.goto(URL, { waitUntil: 'networkidle' });
-  // inspect live DOM controls and execute the assigned check(s), print compact JSON
+  const btns = await page.locator('button').all();
+  const labels = await Promise.all(btns.map(async b => (await b.innerText()).trim()));
+  const clickAny = async (...alts) => {
+    const idx = labels.findIndex(t => alts.includes(t));
+    if (idx < 0) throw new Error('Missing button: ' + alts.join('/'));
+    await btns[idx].click();
+  };
+  // e.g. await clickAny('-', '−'); await clickAny('*', '×'); await clickAny('/', '÷');
+  // execute the assigned check(s) and console.log(JSON.stringify(result));
   await browser.close();
 })();
 EOF

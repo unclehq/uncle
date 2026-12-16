@@ -286,6 +286,12 @@ preview_build_use_oneshot() {
         1) return 0 ;;
         0) return 1 ;;
     esac
+    if declare -f uncle_config_get > /dev/null; then
+        case "$(uncle_config_get misc.preview_oneshot)" in
+            true|True|TRUE|1) return 0 ;;
+            false|False|FALSE|0) return 1 ;;
+        esac
+    fi
     declare -f stage_uses_self_hosted > /dev/null 2>&1 || return 0
     ! stage_uses_self_hosted preview-build AGENT
 }
@@ -317,6 +323,12 @@ preview_build_use_parts() {
         1) return 0 ;;
         0) return 1 ;;
     esac
+    if declare -f uncle_config_get > /dev/null; then
+        case "$(uncle_config_get misc.preview_parallel)" in
+            true|True|TRUE|1) return 0 ;;
+            false|False|FALSE|0) return 1 ;;
+        esac
+    fi
     declare -f stage_uses_self_hosted > /dev/null 2>&1 || return 1
     stage_uses_self_hosted preview-build AGENT
 }

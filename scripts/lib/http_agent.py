@@ -1359,7 +1359,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        if not write_nudged and policy.write and writes_done == 0 and turn_number == 5 and turns > 8:
+        nudge_turn = 2 if stage == 'implementation-investigate' else 5
+        if not write_nudged and policy.write and writes_done == 0 and turn_number == nudge_turn and turns > 8:
             write_nudged = True
             messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
                              'You already have the required context — immediately create or edit the required files '

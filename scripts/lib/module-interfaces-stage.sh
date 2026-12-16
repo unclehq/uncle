@@ -20,7 +20,15 @@ derive_module_interfaces() {
     # against an `initialState` that is a value. A plan with no module step keeps the cheaper path.
     case "${WORKFLOW_MODULE_INTERFACES:-1}" in
         1) ;;
-        auto) [[ "$(python3 -B "$ROOT/scripts/lib/step_groups.py" has-module "$plan" 2> /dev/null)" == 1 ]] || return 1 ;;
+        auto)
+            if declare -f tests_enabled > /dev/null 2>&1 && tests_enabled; then
+                :
+            elif declare -f parallel_implement_enabled > /dev/null 2>&1 && ! parallel_implement_enabled; then
+                return 1
+            else
+                [[ "$(python3 -B "$ROOT/scripts/lib/step_groups.py" has-module "$plan" 2> /dev/null)" == 1 ]] || return 1
+            fi
+            ;;
         *) return 1 ;;
     esac
     local canonical="$STATE_DIR/documents/MODULE_INTERFACES.json"

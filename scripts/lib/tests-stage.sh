@@ -19,12 +19,20 @@
 # verification_manifest, verify_commands.
 
 tests_enabled() {
-    case "${WORKFLOW_TESTS:-1}" in
-        1) return 0 ;;
-        0) return 1 ;;
-        *) echo "WORKFLOW_TESTS=${WORKFLOW_TESTS} is not 0 or 1; tests is OFF (a stray character after the 1?)." >&2
-           return 1 ;;
-    esac
+    if [[ -n "${WORKFLOW_TESTS:-}" ]]; then
+        case "$WORKFLOW_TESTS" in
+            1) return 0 ;;
+            0) return 1 ;;
+            *) echo "WORKFLOW_TESTS=${WORKFLOW_TESTS} is not 0 or 1; tests is OFF (a stray character after the 1?)." >&2
+               return 1 ;;
+        esac
+    fi
+    if declare -f uncle_config_get > /dev/null; then
+        case "$(uncle_config_get misc.tests_stage)" in
+            false|False|FALSE|0) return 1 ;;
+        esac
+    fi
+    return 0
 }
 
 # WORKFLOW_TESTS_RUNNER_REUSE=0 gives every lane its own cold CLI (the older behaviour); the default shares warm runners.

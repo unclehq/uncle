@@ -147,8 +147,6 @@ fi
 # because it costs 9 to 26 s on the critical path and nothing had shown it helped. Run 28 then lost a repair (67 s and a re-review) to
 # two modules that disagreed on whether `initialState` is a function. WORKFLOW_MODULE_INTERFACES=1 runs it for every plan, 0 never.
 WORKFLOW_MODULE_INTERFACES="${WORKFLOW_MODULE_INTERFACES:-auto}"
-# Tests lanes are written in isolation from each other and from the code, so they always need the shared contract.
-[[ "${WORKFLOW_TESTS:-1}" != 1 ]] || WORKFLOW_MODULE_INTERFACES="${WORKFLOW_MODULE_INTERFACES/auto/1}"
 
 # Serialize both workflow families before mutable initialization.
 if [[ "${UNCLE_DRIVER_SUPERVISED:-}" != 1 ]] || ! python3 "$ROOT/scripts/lib/plan-executability.py" lock-child "$$" "$PPID" 2>/dev/null; then

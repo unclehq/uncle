@@ -77,8 +77,8 @@ def lanes(checklist):
             if token and not shared_worker_resource(token):
                 resources.setdefault(token, []).append(i)
         for dep in check.get('depends_on') or []:
-            if dep not in position:
-                continue                                # a check that is not being run constrains nothing
+            if dep not in position or dep == check['id']:
+                continue                                # a check that is not being run or self-reference constrains nothing
             if position[dep] >= i:
                 serial = True                           # forward or self edge: order is unclear
             else:

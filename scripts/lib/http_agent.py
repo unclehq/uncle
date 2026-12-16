@@ -1379,7 +1379,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        nudge_turn = 1 if stage_name in ('implementation-investigate', 'project-plan-investigate') else 5
+        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate')
+                           or stage_name.startswith('execute-checklist-worker-')) else 5
         if (not write_nudged and policy.write and writes_done == 0 and (seen_reads or seen_bash)
                 and not policy.drafts and not policy.draft_errors and turn_number == nudge_turn and turns > 8):
             write_nudged = True
@@ -1389,13 +1390,20 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'with direct `## Verification commands` (no `sh -c`) and numbered `## 12. Implementation order` '
                                  'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
                                  'config, and test file.'})
+            elif stage_name.startswith('execute-checklist-worker-'):
+                messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, or .uncle/workflow/. '
+                                 'You already have the driver-supplied URL and MANUAL_CHECKLIST.json — immediately write and run '
+                                 'ONE inline Playwright script under /tmp/ that executes ALL your assigned checks in one browser '
+                                 'session and prints a compact JSON summary (NEVER pipe through head/tail/sed). Then call write_file '
+                                 'ONCE with the complete JSON packet to the exact delivery path and stop.'})
             else:
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view`. '
-                                 'You already have the approved plan — immediately create the required files with write_file now. '
-                                 'Batch 3-5 concise write_file calls in parallel per turn, ensure stylesheets are imported in the '
-                                 'app entry file, keep UI selectors/attributes consistent with tests, keep each test file concise '
-                                 '(6-10 focused tests, under 100 lines, no duplicates), then run build + unit + browser tests in '
-                                 'one bash call and fix any failure before finishing.'})
+                                 'You already have the approved plan — immediately create the required files (including `.uncle/launch.json`) '
+                                 'with write_file now. Batch 3-5 concise write_file calls in parallel per turn, ensure stylesheets are imported '
+                                 'in the app entry file, import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` '
+                                 'on `/` keydown, keep UI selectors/attributes consistent with tests, keep each test file concise (6-10 focused tests, '
+                                 'under 100 lines, no duplicates), then run `npm install --no-audit --no-fund --prefer-offline && npm run build && npm test && npx playwright test` '
+                                 'in ONE bash call WITHOUT piping through `head`/`tail` (never run `npx playwright install`), and fix any failure before finishing.'})
         elif write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number == 3 and turns > 8:
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
                              'Do NOT inspect .uncle/workflow/ again. Call write_file right now to create package.json '
@@ -1558,6 +1566,14 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 if (len(policy.draft_checks) == 1 and
                         set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
                     result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
+                else:
+                    delivery = os.environ.get('UNCLE_ARTIFACT_DELIVERY')
+                    if delivery:
+                        try:
+                            if policy.resolve(arguments.get('path'), True) == policy.resolve(delivery, True):
+                                result += '\n[delivered: required worker packet validated and written — stop calling tools and reply with a 1-line confirmation now.]'
+                        except (ValueError, TypeError):
+                            pass
             elif name == 'bash' and not tool_failed:
                 bkey = arguments.get('command', '')
                 if seen_bash.get(bkey) == res_hash:

@@ -57,17 +57,22 @@ uncle_config_file() {
 # Print the value of one key, or nothing. Comments and blank lines are ignored;
 # a repeated key takes its first value, which is what the writers produce.
 uncle_config_get() {
-    local key="$1" file line
+    local key="$1" file line rest
     file="$(uncle_config_file)"
     [[ -s "$file" ]] || return 0
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
-        line="$(printf '%s' "$line" | tr -s '[:space:]' ' ')"
-        line="${line# }"
-        line="${line% }"
+        line="${line//$'\r'/}"
+        line="${line//$'\t'/ }"
+        while [[ "$line" == " "* ]]; do line="${line# }"; done
         [[ -n "$line" ]] || continue
         if [[ "${line%% *}" == "$key" && "$line" == *" "* ]]; then
-            printf '%s' "${line#* }"
+            rest="${line#* }"
+            while [[ "$rest" == " "* ]]; do rest="${rest# }"; done
+            while [[ "$rest" == *" " ]]; do rest="${rest% }"; done
+            while [[ "$rest" == *"  "* ]]; do rest="${rest//  / }"; done
+            [[ -n "$rest" ]] || return 0
+            printf '%s' "$rest"
             return 0
         fi
     done < "$file"
@@ -82,13 +87,15 @@ uncle_first_configured_model_stage() {
     local file line key value
     file="$(uncle_config_file)"
     [[ -r "$file" ]] || return 0
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
-        line="$(printf '%s' "$line" | tr -s '[:space:]' ' ')"
-        line="${line# }"
-        [[ "${line%% *}" == *.model ]] || continue
+        line="${line//$'\r'/}"
+        line="${line//$'\t'/ }"
+        while [[ "$line" == " "* ]]; do line="${line# }"; done
+        [[ "${line%% *}" == *.model && "$line" == *" "* ]] || continue
         key="${line%% *}"
         value="${line#* }"
+        while [[ "$value" == " "* ]]; do value="${value# }"; done
         [[ -n "$value" ]] || continue
         # Supervision is a separate diagnostic conversation, not a workflow
         # stage whose runner/model may build a preview.  It conventionally
@@ -226,14 +233,16 @@ uncle_validate_config_runners() {
     local file line key value rc=0
     file="$(uncle_config_file)"
     [[ -r "$file" ]] || return 0
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
-        line="$(printf '%s' "$line" | tr -s '[:space:]' ' ')"
-        line="${line# }"
+        line="${line//$'\r'/}"
+        line="${line//$'\t'/ }"
+        while [[ "$line" == " "* ]]; do line="${line# }"; done
         key="${line%% *}"
         [[ "$key" == runner || "$key" == *.runner ]] || continue
-        value="${line#* }"
         [[ "$line" == *" "* ]] || continue
+        value="${line#* }"
+        while [[ "$value" == " "* ]]; do value="${value# }"; done
         value="${value%% *}"
         case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
             ""|claude|codex|kimi|self-hosted|opencode|aider|aws-bedrock|anthropic-api) ;;

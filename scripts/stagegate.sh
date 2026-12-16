@@ -1966,17 +1966,7 @@ run_claude() {
                 if [[ "${#schema_args[@]}" -gt 0 ]]; then
                     : # the structured-output contract below replaces the Write contract
                 elif [[ -n "$agent_delivery" ]]; then
-                    cat >> "$effective_prompt" <<'CANONICAL_WORKER_PACKET_CONTRACT'
-
-## Canonical worker-packet delivery (binding)
-
-Use your Write tool to create exactly one complete JSON object at `
-CANONICAL_WORKER_PACKET_CONTRACT
-                    printf '%s' "$agent_delivery" >> "$effective_prompt"
-                    cat >> "$effective_prompt" <<'CANONICAL_WORKER_PACKET_CONTRACT'
-`. This private packet file is the only worker handoff the driver reads.
-Do not write another file. Chat text is diagnostics only.
-CANONICAL_WORKER_PACKET_CONTRACT
+                    printf '\n## Canonical worker-packet delivery (binding)\n\nUse your Write tool to create exactly one complete JSON object at `%s`. This private packet file is the only worker handoff the driver reads.\nDo not write another file. Chat text is diagnostics only.\n' "$agent_delivery" >> "$effective_prompt"
                     if [[ -n "${UNCLE_WORKER_PACKET_ERROR:-}" ]]; then
                         printf '\nThe previous packet was rejected: %s\nUse Write to replace the same packet file with corrected JSON.\n' "$UNCLE_WORKER_PACKET_ERROR" >> "$effective_prompt"
                     fi

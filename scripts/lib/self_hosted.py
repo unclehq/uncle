@@ -1234,6 +1234,12 @@ def _run_http_agent(side, values, prompt, root, allow_shell=True, usage=None, sc
     request, policy, schema, name, limit, seconds = _http_setup(side, values, prompt, root, allow_shell, schema_kind,
                                                                 protected, require_dispositions)
     turns = int(turns or values.get('max_turns') or 80)
+    stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
+    if side == 'reviewer' and (
+        (stage_name.startswith('test-review-worker-') and stage_name.endswith('-investigate'))
+        or stage_name == 'manual-checklist-review-worker-reconcile'
+    ):
+        turns = min(turns, 10)
     if os.environ.get('UNCLE_STEERING') != '1' or side == 'reviewer':
         return run_agent(values, request, policy, limit, turns=turns, usage=usage, final_schema=schema, final_name=name,
                          read_cache=read_cache, seconds=seconds, side=side)
@@ -1447,8 +1453,12 @@ def reviewer_packet(response, output):
     except json.JSONDecodeError as error:
         raise InvalidReviewerDocument('Reviewer response is not valid JSON for %s: %s' % (Path(output).name, error))
     if (not isinstance(payload, dict) or payload.get('schema') != 'uncle.artifact/v1'
-            or not str(payload.get('kind', '')).endswith('-worker-packet')):
+            or not str(payload.get('kind', '')).endswith(('-worker-packet', '-reconcile-packet'))):
         raise InvalidReviewerDocument('Reviewer response is not a worker packet for %s' % Path(output).name)
+    if payload.get('kind') == 'manual-checklist-reconcile-packet':
+        if any(not isinstance(payload.get(k), list) for k in ('drop', 'modify', 'add')):
+            raise InvalidReviewerDocument('Reviewer manual-checklist reconcile packet requires drop/modify/add arrays for %s' % Path(output).name)
+        return json.dumps(payload, indent=2, sort_keys=True) + '\n'
     if payload.get('kind') == 'test-review-worker-packet':
         rows = payload.get('rows')
         if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get('id'), str) or not isinstance(row.get('status'), str) or not isinstance(row.get('evidence'), str) for row in rows):

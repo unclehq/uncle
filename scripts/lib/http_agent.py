@@ -1059,9 +1059,9 @@ def prefetch_context(prompt, policy, read_cache=None):
         return ''
     if re.search(r'(?i)\b(?:do not|never) read files\b', prompt):
         return ''
-    from unit_scheduler import granularity, option
+    from unit_scheduler import option
     stage = os.environ.get('UNCLE_STATUS_STAGE', '')
-    planner = stage == 'project-plan-investigate' and granularity('self-hosted', stage) == 'small'
+    planner = stage == 'project-plan-investigate'
     if planner:
         setting = option('self-hosted', stage, 'project-plan-prefetch', 'on')
         if setting not in ('on', 'off', '1', '0', 'true', 'false'):

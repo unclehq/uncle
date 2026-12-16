@@ -322,7 +322,7 @@ def config_stage(stage, values):
         return 'manual-checklist'
     if stage == 'test-review-investigate':
         return 'test-review'
-    if stage == 'updated-plan-investigate':
+    if stage in ('updated-plan-investigate', 'plan-check-repair-updated-plan'):
         return 'updated-plan'
     if stage == 'adversarial-review-investigate':
         return 'adversarial-review'
@@ -330,7 +330,7 @@ def config_stage(stage, values):
         return 'manual-checklist'
     if stage == 'final-audit-investigate':
         return 'final-audit'
-    if stage in ('project-plan-investigate', 'project-plan-stage-duties') or stage.startswith('project-plan-section-'):
+    if stage in ('project-plan-investigate', 'project-plan-stage-duties', 'plan-check-repair-project-plan') or stage.startswith('project-plan-section-'):
         return 'project-plan'
     if stage == 'change-plan-stage-duties':
         return 'change-plan'     # the change-request counterpart resolves the planner's own profile

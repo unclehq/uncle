@@ -661,8 +661,8 @@ def _normalize_sections_structure(value):
 _STRING_NUM_FIELDS = frozenset({'number', 'level', 'step', 'depends_on', 'id'})
 
 
-def _coerce_for_schema(value, schema, field=''):
-    """Best-effort mechanical coercion (numeric id/level->str, strip unknown keys when all required keys exist); caller still runs conforms()."""
+def _coerce_for_schema(value, schema, field='', in_rows=False):
+    """Best-effort mechanical coercion (numeric id/level or row-cell scalar->str, strip unknown keys when all required keys exist); caller still runs conforms()."""
     if not isinstance(schema, dict):
         return value
     if 'anyOf' in schema:
@@ -671,9 +671,9 @@ def _coerce_for_schema(value, schema, field=''):
             for opt in options:
                 props = opt.get('properties', {}) if isinstance(opt, dict) else {}
                 if any('const' in sub and k in value and value[k] == sub['const'] for k, sub in props.items()):
-                    return _coerce_for_schema(value, opt, field)
+                    return _coerce_for_schema(value, opt, field, in_rows)
         for opt in options:
-            cand = _coerce_for_schema(value, opt, field)
+            cand = _coerce_for_schema(value, opt, field, in_rows)
             try:
                 conforms(cand, opt)
                 return cand
@@ -681,13 +681,17 @@ def _coerce_for_schema(value, schema, field=''):
                 continue
         return value
     kind = schema.get('type')
-    if kind == 'string' and field in _STRING_NUM_FIELDS and isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
+    if kind == 'string':
+        if in_rows and (value is None or isinstance(value, (bool, int, float))):
+            return 'null' if value is None else ('true' if value is True else 'false' if value is False else str(value))
+        if field in _STRING_NUM_FIELDS and isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
     if kind == 'array' and isinstance(value, list) and isinstance(schema.get('items'), dict):
-        return [_coerce_for_schema(item, schema['items'], field) for item in value]
+        child_in_rows = in_rows or field == 'rows'
+        return [_coerce_for_schema(item, schema['items'], field, child_in_rows) for item in value]
     if kind == 'object' and isinstance(value, dict):
         props = schema.get('properties') or {}
-        out = {k: _coerce_for_schema(v, props[k], k) if k in props else v for k, v in value.items()}
+        out = {k: _coerce_for_schema(v, props[k], k, in_rows) if k in props else v for k, v in value.items()}
         if schema.get('additionalProperties') is False and props:
             req = schema.get('required') or []
             if all(r in out for r in req):

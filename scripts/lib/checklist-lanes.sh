@@ -67,6 +67,28 @@ checklist_run_lanes() {
             printf -- '- Execute `%s`.\n' "$id" >> "$prompt"
             n=$((n + 1))
         done
+        python3 -B - "$prompt" "$line" <<'PY' 2>/dev/null || true
+import json, re, sys
+from pathlib import Path
+
+prompt_path = Path(sys.argv[1])
+assigned = set(sys.argv[2].split())
+text = prompt_path.read_text(encoding='utf-8')
+m = re.search(r'Read only `([^`]+MANUAL_CHECKLIST[^`]*\.json)`', text)
+if m:
+    src = Path(m.group(1))
+    if src.is_file():
+        data = json.loads(src.read_text(encoding='utf-8'))
+        rows = [c for c in data.get('checks', []) if isinstance(c, dict) and c.get('id') in assigned]
+        if rows:
+            text = re.sub(
+                r'Read only `[^`]+MANUAL_CHECKLIST[^`]*\.json`[^\n]*',
+                'Your assigned check rows are embedded below as JSON. Do not read MANUAL_CHECKLIST.json or execute any unassigned check ID.',
+                text,
+            )
+            text += '\n### Assigned check definitions (JSON)\n\n```json\n' + json.dumps(rows, indent=2) + '\n```\n'
+            prompt_path.write_text(text, encoding='utf-8')
+PY
         if [[ "$n" -gt 1 ]]; then
             printf '\nRun them in the order listed, one after another: they share a resource or depend on each other, so they must not overlap.\n' >> "$prompt"
         fi

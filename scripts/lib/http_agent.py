@@ -1392,7 +1392,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             if stage_name == 'project-plan-investigate':
                 messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
                                  'interpretation — write `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '
-                                 'with direct `## Verification commands` (no `sh -c`) and numbered `## 12. Implementation order` '
+                                 'in ONE concise pass (~150-200 lines, under 10 KB total, crisp 1-line table rows) with a single '
+                                 'direct `## Verification commands` block (no `sh -c`) and numbered `## 12. Implementation order` '
                                  'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
                                  'config, and test file.'})
             elif stage_name.startswith('execute-checklist-worker-'):
@@ -1597,6 +1598,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     seen_reads.clear()
                     stale_read_turns = 0
                     all_stale_reads = False
+                    if stage_name == 'implementation-investigate' and 'playwright test' in bkey:
+                        result += ('\n[note: Playwright tests passed! If `npm run build` and `npm test` also passed, '
+                                   'immediately write `.uncle/workflow/implementation-notes-investigation.md` (if not yet written) '
+                                   'and stop — do NOT refactor files or re-run passing suites.]')
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, res_hash))
             if tool_failed:
@@ -1693,6 +1698,16 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         return text, requests
     if pending_json is not None and not answer_candidates(text):
         text = pending_json
+    delivery_env = os.environ.get('UNCLE_ARTIFACT_DELIVERY')
+    if delivery_env and not answer_candidates(text):
+        try:
+            dpath = policy.resolve(delivery_env, writing=False)
+            if dpath.is_file():
+                dtext = dpath.read_text(encoding='utf-8')
+                if answer_already_given(dtext, final_schema) is not None:
+                    text = dtext
+        except (OSError, ValueError):
+            pass
     given = answer_already_given(text, final_schema)
     if given is not None:
         if given != captured_packet:

@@ -3643,10 +3643,22 @@ manual_checklist_reconcile() {
     local directory="$STATE_DIR/manual-checklist-reconcile" packet
     rm -rf "$directory"; mkdir -p "$directory"
     packet="$directory/reconcile.json"
-    cp "$ROOT/prompts/manual-checklist-reconcile.md" "$directory/prompt.md"
-    echo 'Reconciling the checklist draft with the build and the driver results.'
-    ( UNCLE_NONINTERACTIVE=1 run_codex_review "$directory/prompt.md" "$packet" manual-checklist-review-worker-reconcile < /dev/null ) \
-        > "$LOG_DIR/manual-checklist-worker-reconcile.log" 2>&1 || true
+    local reconcile_opt=""
+    if declare -f uncle_config_get > /dev/null; then
+        reconcile_opt="$(uncle_config_get misc.checklist_reconcile)"
+    fi
+    case "$reconcile_opt" in
+        false|False|FALSE|0)
+            printf '{"schema":"uncle.artifact/v1","kind":"manual-checklist-reconcile-packet","drop":[],"modify":[],"add":[]}\n' > "$packet"
+            echo 'Checklist reconcile skipped via misc.checklist_reconcile=false; adopting validated draft.'
+            ;;
+        *)
+            cp "$ROOT/prompts/manual-checklist-reconcile.md" "$directory/prompt.md"
+            echo 'Reconciling the checklist draft with the build and the driver results.'
+            ( UNCLE_NONINTERACTIVE=1 run_codex_review "$directory/prompt.md" "$packet" manual-checklist-review-worker-reconcile < /dev/null ) \
+                > "$LOG_DIR/manual-checklist-worker-reconcile.log" 2>&1 || true
+            ;;
+    esac
     if ! python3 -B "$ROOT/scripts/lib/checklist_reconcile.py" apply "$STATE_DIR/documents/MANUAL_CHECKLIST_DRAFT.json" "$packet" \
             "$directory/final.json" "$STATE_DIR/documents/MANUAL_CHECKLIST_RECONCILIATION.json" .uncle/docs/UPDATED_PROJECT_PLAN.md; then
         echo 'The reconciliation could not be applied; running the full checklist panel.' >&2

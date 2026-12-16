@@ -1344,8 +1344,16 @@ def validate_investigation(document, text):
     """
     if document in ('PROJECT_PLAN.md', 'UPDATED_PROJECT_PLAN.md'):
         import repair_document_format
+        import plan_steps
         repaired, _ = repair_document_format.repair_text(document, text)
-        return validate_plan(repaired, protected=document == 'UPDATED_PROJECT_PLAN.md')
+        validate_plan(repaired, protected=document == 'UPDATED_PROJECT_PLAN.md')
+        if re.search(r'^#{1,6}\s+(?:\d+[.)]\s+)?Implementation\s+(?:order|sequence|steps|plan)\b', repaired, re.M | re.I):
+            steps = plan_steps.extract(repaired)
+            if not steps or not any(step.get('owns') for step in steps):
+                raise ValueError('Plan requires numbered implementation steps with explicit `Owns: ...` file lists '
+                                 '(for example: 1. Scaffold — Owns: `package.json`, `vite.config.js`) '
+                                 'under `## Implementation order` covering every planned and protected file')
+        return
     if document in ('IMPLEMENTATION_NOTES.md', 'REPAIR_NOTES.md'):
         # These handoffs are preserved as Markdown fragments by the driver.
         # Use their explicit section contract for both tool writes and capture;

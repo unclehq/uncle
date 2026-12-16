@@ -1370,14 +1370,21 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        nudge_turn = 1 if stage == 'implementation-investigate' else 5
+        nudge_turn = 1 if stage in ('implementation-investigate', 'project-plan-investigate') else 5
         if not write_nudged and policy.write and writes_done == 0 and turn_number == nudge_turn and turns > 8:
             write_nudged = True
-            messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
-                             'You already have the required context — immediately create or edit the required files '
-                             'with write_file/edit_file now. Batch 2-4 concise write_file calls in parallel per turn, '
-                             'avoid duplicate definitions, and keep each test file short (at most 8-12 focused test '
-                             'cases per file, under 120 lines; never repeat test cases).'})
+            if stage == 'project-plan-investigate':
+                messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
+                                 'interpretation — write `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '
+                                 'with direct `## Verification commands` (no `sh -c`) and numbered `## 12. Implementation order` '
+                                 'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
+                                 'config, and test file.'})
+            else:
+                messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
+                                 'You already have the required context — immediately create or edit the required files '
+                                 'with write_file/edit_file now. Batch 2-4 concise write_file calls in parallel per turn, '
+                                 'avoid duplicate definitions, and keep each test file short (at most 8-12 focused test '
+                                 'cases per file, under 120 lines; never repeat test cases).'})
         elif write_nudged and policy.write and writes_done == 0 and stage == 'implementation-investigate' and turn_number == 3 and turns > 8:
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
                              'Do NOT inspect .uncle/workflow/ again. Call write_file right now to create package.json '

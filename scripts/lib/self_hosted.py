@@ -1240,7 +1240,7 @@ def _run_http_agent(side, values, prompt, root, allow_shell=True, usage=None, sc
     elif side == 'reviewer' and stage_name == 'manual-checklist-review-worker-reconcile':
         turns = min(turns, 10)
     elif stage_name.startswith('execute-checklist-worker-'):
-        turns = min(turns, 8)
+        turns = min(turns, 5)
     if os.environ.get('UNCLE_STEERING') != '1' or side == 'reviewer':
         return run_agent(values, request, policy, limit, turns=turns, usage=usage, final_schema=schema, final_name=name,
                          read_cache=read_cache, seconds=seconds, side=side)

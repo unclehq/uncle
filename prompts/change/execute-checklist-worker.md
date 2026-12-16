@@ -30,6 +30,10 @@ const { chromium } = require('playwright');
     if (idx < 0) throw new Error('Missing button: ' + alts.join('/'));
     await btns[idx].click();
   };
+  const getDisplay = async () => {
+    const el = page.locator('[data-testid*="display"], .display, [role="status"], output, input[readonly]').first();
+    return (await el.count()) ? (await el.innerText()).trim() : (await page.locator('body').innerText()).trim();
+  };
   // e.g. await clickAny('-', '−'); await clickAny('*', '×'); await clickAny('/', '÷');
   // execute the assigned check(s) and console.log(JSON.stringify(result));
   await browser.close();

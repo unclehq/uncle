@@ -586,6 +586,90 @@ def _close_unclosed_json(candidate):
     return candidate + ''.join(reversed(stack))
 
 
+def _normalize_sections_structure(value):
+    """Lift nested sections out of blocks and fold orphan blocks back into their preceding section."""
+    if not isinstance(value, dict) or not isinstance(value.get('sections'), list):
+        return value
+    out = dict(value)
+    new_sections = []
+    for item in value['sections']:
+        if not isinstance(item, dict):
+            new_sections.append(item)
+            continue
+        if 'kind' in item and 'heading' not in item and new_sections and isinstance(new_sections[-1], dict):
+            prev = dict(new_sections[-1])
+            blocks = list(prev.get('blocks') or [])
+            blocks.append(item)
+            prev['blocks'] = blocks
+            new_sections[-1] = prev
+            continue
+        sec = dict(item)
+        blocks = sec.get('blocks')
+        lifted = []
+        if isinstance(blocks, list):
+            kept = []
+            for blk in blocks:
+                if isinstance(blk, dict) and 'heading' in blk and 'blocks' in blk and 'kind' not in blk:
+                    lifted.append(blk)
+                elif isinstance(blk, dict):
+                    b = dict(blk)
+                    if 'rows' in b and 'row_kind' in b and b.get('kind') != 'rows':
+                        b['kind'] = 'rows'
+                    elif 'steps' in b and b.get('kind') != 'steps':
+                        b['kind'] = 'steps'
+                    kept.append(b)
+                else:
+                    kept.append(blk)
+            sec['blocks'] = kept
+        new_sections.append(sec)
+        for extra in lifted:
+            new_sections.append(extra)
+    out['sections'] = new_sections
+    return out
+
+
+_STRING_NUM_FIELDS = frozenset({'number', 'level', 'step', 'depends_on', 'id'})
+
+
+def _coerce_for_schema(value, schema, field=''):
+    """Best-effort mechanical coercion (numeric id/level->str, strip unknown keys when all required keys exist); caller still runs conforms()."""
+    if not isinstance(schema, dict):
+        return value
+    if 'anyOf' in schema:
+        options = schema['anyOf']
+        if isinstance(value, dict):
+            for opt in options:
+                props = opt.get('properties', {}) if isinstance(opt, dict) else {}
+                if any('const' in sub and k in value and value[k] == sub['const'] for k, sub in props.items()):
+                    return _coerce_for_schema(value, opt, field)
+        for opt in options:
+            cand = _coerce_for_schema(value, opt, field)
+            try:
+                conforms(cand, opt)
+                return cand
+            except ValueError:
+                continue
+        return value
+    kind = schema.get('type')
+    if kind == 'string' and field in _STRING_NUM_FIELDS and isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if kind == 'array' and isinstance(value, list) and isinstance(schema.get('items'), dict):
+        return [_coerce_for_schema(item, schema['items'], field) for item in value]
+    if kind == 'object' and isinstance(value, dict):
+        props = schema.get('properties') or {}
+        out = {k: _coerce_for_schema(v, props[k], k) if k in props else v for k, v in value.items()}
+        if schema.get('additionalProperties') is False and props:
+            req = schema.get('required') or []
+            if all(r in out for r in req):
+                out = {k: v for k, v in out.items() if k in props}
+        return out
+    return value
+
+
+def _normalize_packet_for_schema(value, schema):
+    return _coerce_for_schema(_normalize_sections_structure(value), schema)
+
+
 def answer_already_given(text, schema):
     """The final JSON, as a string, when the model's last message already is a valid answer; else None.
 
@@ -616,10 +700,14 @@ def answer_already_given(text, schema):
                 continue
             try:
                 value = json.loads(attempt)
-                conforms(value, schema)
             except ValueError:
                 continue
-            return json.dumps(value, ensure_ascii=False)
+            for form in (value, _normalize_packet_for_schema(value, schema)):
+                try:
+                    conforms(form, schema)
+                    return json.dumps(form, ensure_ascii=False)
+                except ValueError:
+                    continue
     return None
 
 
@@ -1401,6 +1489,12 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
 
     def repair_answer(draft, error):
         learned.retried = True
+        if draft.count('\n') < 3 and len(draft) > 400:
+            draft = draft.replace('},{', '},\n{').replace('[{', '[\n{')
+            try:
+                validate(draft)
+            except ValueError as formatted_error:
+                error = formatted_error
         stage_tag = re.sub(r'[^A-Za-z0-9._-]+', '-', os.environ.get('UNCLE_STATUS_STAGE', '')).strip('-')
         relative = ('.uncle/workflow/http-answer-repair-%s.json' % stage_tag) if stage_tag else '.uncle/workflow/http-answer-repair.json'
         repair = Policy(policy.root, write=True, writable=[relative], drafts={relative: validate})

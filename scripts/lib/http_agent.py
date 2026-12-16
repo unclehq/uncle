@@ -1403,7 +1403,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             if stage_name == 'requirements-investigate':
                 messages.append({'role': 'user', 'content': 'Stop listing directories or running `ls -la`. Read `.uncle/docs/REQUIREMENTS.md` '
                                  '(if not already read) and immediately write a concise, direct `.uncle/workflow/requirements-investigation.md` '
-                                 'sticking strictly to the stated user requirements (no unrequested extra features).'})
+                                 'sticking strictly to the stated user requirements (group `## 1. Required functionality` into 3-5 concise bullets `R-1`..`R-5`, '
+                                 'and keep `## 4. User-visible behaviors` and `## 8. Definition of done` to 4-6 crisp rows with no unrequested extra features).'})
             elif stage_name == 'project-plan-investigate':
                 messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
                                  'interpretation — write BOTH `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '

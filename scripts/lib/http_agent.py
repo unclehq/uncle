@@ -1370,6 +1370,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     seen_reads = {}
     seen_bash = {}
     seen_edits = {}
+    seen_writes = {}
+    write_counts = {}
     stale_read_turns = 0
     stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
     writes_done = 0
@@ -1558,6 +1560,15 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 writes_done += 1
                 if stage_name == 'implementation-investigate' and name == 'write_file' and writes_done == 1 and len(calls) == 1:
                     result += '\n[tip: batch 3-5 independent write_file calls in parallel in your next turn to finish faster]'
+                if name == 'write_file':
+                    wpath = arguments.get('path', '')
+                    wkey = (wpath, args_hash)
+                    seen_writes[wkey] = seen_writes.get(wkey, 0) + 1
+                    write_counts[wpath] = write_counts.get(wpath, 0) + 1
+                    if seen_writes[wkey] >= 2:
+                        result += '\n[note: you ALREADY wrote this exact content to %s — do NOT write it again; move on immediately to the next remaining file or run the build and test command now.]' % wpath
+                    elif write_counts[wpath] >= 3:
+                        result += '\n[note: you have already written %s %d times — stop rewriting it and move on to remaining files or run tests now.]' % (wpath, write_counts[wpath])
                 if name == 'edit_file':
                     ekey = (arguments.get('path', ''), args_hash)
                     seen_edits[ekey] = seen_edits.get(ekey, 0) + 1

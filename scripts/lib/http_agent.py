@@ -1323,7 +1323,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     # same oversized answer inside the worker first.
                     raise
                 early_stops += 1
-                if early_stops > 1 or (learned.soft and not policy.write) or time.monotonic() >= deadline:
+                max_early_stops = 3 if policy.write else 1
+                if early_stops > max_early_stops or (learned.soft and not policy.write) or time.monotonic() >= deadline:
                     raise
                 messages.append({'role': 'user', 'content': 'The last generation was stopped for ' + error.reason +
                                  '. Continue from the existing files. Use compact output; do not repeat completed work.'})

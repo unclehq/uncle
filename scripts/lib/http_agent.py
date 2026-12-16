@@ -1669,6 +1669,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         result += ('\n[note: Playwright tests passed! If `npm run build` and `npm test` also passed, '
                                    'immediately write `.uncle/workflow/implementation-notes-investigation.md` (if not yet written) '
                                    'and stop — do NOT refactor files, re-run passing suites, or run manual defect-injection/mutation scratch copies.]')
+                    elif stage_name.startswith('execute-checklist-worker-') and 'playwright' in bkey.lower():
+                        result += ('\n[note: Playwright browser check ran cleanly! Immediately call `write_file` ONCE to your '
+                                   'exact delivery packet path with the concise JSON result object (1-2 sentences per field) and stop — '
+                                   'do NOT launch another Playwright script unless a required observation is genuinely missing.]')
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, res_hash))
             if name == 'bash':
@@ -1685,6 +1689,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     )
                 if name == 'bash':
                     failed_bash_res[res_hash] = failed_bash_res.get(res_hash, 0) + 1
+                    if stage_name == 'implementation-investigate' and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
+                        result += ('\n[tip: fix ALL failing assertions/bugs together in ONE parallel edit_file turn, '
+                                   'then run ONLY the failing suite (`npx vitest run` first, then `npx playwright test --reporter=line` once).]')
                     if failed_bash_res[res_hash] >= 2:
                         dup_action_msg = (
                             'STOP: your last bash commands failed with the exact same error output. '

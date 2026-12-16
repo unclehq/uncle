@@ -1665,6 +1665,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         'do not repeat it — try a different approach or move on to remaining work.]'
                     )
                 if name == 'bash':
+                    bcmd = str(arguments.get('command', ''))
+                    if re.search(r'\|\s*(?:tail|head)\b', bcmd) and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
+                        result += '\n[tip: do NOT pipe test output through tail/head — it hides the failure diff; run the test command directly without tail/head.]'
                     failed_bash_res[res_hash] = failed_bash_res.get(res_hash, 0) + 1
                     if failed_bash_res[res_hash] >= 2:
                         dup_action_msg = (

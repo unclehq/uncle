@@ -1356,6 +1356,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     draft_nudges = 0
     failed_call_counts = {}
     seen_reads = {}
+    seen_bash = {}
     stale_read_turns = 0
     writes_done = 0
     write_nudged = False
@@ -1370,8 +1371,12 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             messages.append({'role': 'user', 'content': 'Stop exploring and inspecting workflow internals. '
                              'You already have the required context — immediately create or edit the required files '
                              'with write_file/edit_file now. Batch 2-4 concise write_file calls in parallel per turn, '
-                             'avoid duplicate definitions, and keep test files concise (one clear test per '
-                             'requirement/invariant, no redundant duplicate tests).'})
+                             'avoid duplicate definitions, and keep each test file short (at most 8-12 focused test '
+                             'cases per file, under 120 lines; never repeat test cases).'})
+        elif write_nudged and policy.write and writes_done == 0 and stage == 'implementation-investigate' and turn_number == 3 and turns > 8:
+            messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
+                             'Do NOT inspect .uncle/workflow/ again. Call write_file right now to create package.json '
+                             'and the application source files.'})
         if not warned and turns > 6 and turns - turn_number == 3:
             warned = True
             messages.append({'role': 'user', 'content': 'You have 3 tool turns left. Stop investigating now. Use them to produce '
@@ -1499,12 +1504,22 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             tool_failed = result.startswith('error:') or (
                 name == 'bash' and not result.rstrip().endswith('exit status 0]')
             )
-            if name in ('write_file', 'edit_file', 'bash') and not tool_failed:
+            if name in ('write_file', 'edit_file') and not tool_failed:
                 seen_reads.clear()
+                seen_bash.clear()
                 stale_read_turns = 0
                 all_stale_reads = False
-                if name in ('write_file', 'edit_file'):
-                    writes_done += 1
+                writes_done += 1
+            elif name == 'bash' and not tool_failed:
+                bhash = hashlib.sha256(result.encode()).hexdigest()
+                bkey = arguments.get('command', '')
+                if seen_bash.get(bkey) == bhash:
+                    result = '[already ran this exact command with identical output; do not repeat it — proceed to writing/editing files now.]'
+                else:
+                    seen_bash[bkey] = bhash
+                    seen_reads.clear()
+                    stale_read_turns = 0
+                    all_stale_reads = False
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, hashlib.sha256(result.encode()).hexdigest()))
             args_json = json.dumps(arguments, sort_keys=True)

@@ -61,6 +61,8 @@ class Guard:
         self.spaces = self.characters = self.byte_count = 0
         self.tail = self.line = self.previous_line = ''
         self.line_count = 0
+        self.recent_lines = []
+        self.block_counts = {}
 
     def feed(self, text):
         self.byte_count += len(text.encode('utf-8'))
@@ -76,6 +78,17 @@ class Guard:
                 self.previous_line, self.line = line, ''
                 if len(line) >= 16 and self.line_count >= self.repeats:
                     raise StreamStopped('repetition', self.characters, self.byte_count)
+                if line:
+                    self.recent_lines.append(line)
+                    if len(self.recent_lines) > 4:
+                        self.recent_lines.pop(0)
+                    if len(self.recent_lines) == 4:
+                        block = '\n'.join(self.recent_lines)
+                        if len(block) >= 80:
+                            seen = self.block_counts.get(block, 0) + 1
+                            self.block_counts[block] = seen
+                            if seen >= max(3, self.repeats // 2):
+                                raise StreamStopped('repetition', self.characters, self.byte_count)
             else:
                 self.line = (self.line + char)[-4096:]
             # Chunk detection is independent of SSE/token boundaries. Short

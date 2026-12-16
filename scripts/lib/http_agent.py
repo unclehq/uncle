@@ -1423,7 +1423,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
                                  'in 2 parallel batches of 5-6 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files and features in the plan '
                                  '(keep each module lean — 40-80 lines — and do NOT invent unrequested features or extra helper modules), '
-                                 'ensure stylesheets are imported in `src/main.jsx`, ensure every UI button label matches its handler and every imported symbol exists, '
+                                 'ensure stylesheets are imported in `src/main.jsx`, render repeated button/control lists via `.map(...)` so every button label matches its handler and no control is omitted, ensure every imported symbol exists, '
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
                                  'set `test: { include: [\'**/*.test.{js,jsx,ts,tsx}\'] }` in `vite.config.js`/`vitest.config.js` so Vitest never collects Playwright `*.spec.*` files, '
                                  'set `timeout: 5000, expect: { timeout: 2000 }` in `playwright.config.js`, '
@@ -1657,6 +1657,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                    'and stop — do NOT refactor files or re-run passing suites.]')
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, res_hash))
+            if name == 'bash':
+                bcmd = str(arguments.get('command', ''))
+                if re.search(r'\|\s*(?:tail|head)\b', bcmd) and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
+                    result += '\n[tip: do NOT pipe vitest/playwright through tail/head — it masks exit status and hides failure diffs; run the command directly without tail/head.]'
             if tool_failed:
                 fkey = (name, args_hash, res_hash)
                 failed_call_counts[fkey] = failed_call_counts.get(fkey, 0) + 1
@@ -1666,9 +1670,6 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         'do not repeat it — try a different approach or move on to remaining work.]'
                     )
                 if name == 'bash':
-                    bcmd = str(arguments.get('command', ''))
-                    if re.search(r'\|\s*(?:tail|head)\b', bcmd) and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
-                        result += '\n[tip: do NOT pipe test output through tail/head — it hides the failure diff; run the test command directly without tail/head.]'
                     failed_bash_res[res_hash] = failed_bash_res.get(res_hash, 0) + 1
                     if failed_bash_res[res_hash] >= 2:
                         dup_action_msg = (

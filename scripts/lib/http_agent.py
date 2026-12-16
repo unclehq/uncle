@@ -700,16 +700,61 @@ def _coerce_for_schema(value, schema, field='', in_rows=False):
     return value
 
 
-def _normalize_packet_for_schema(value, schema):
-    norm = _normalize_sections_structure(value)
-    if isinstance(norm, dict) and isinstance(norm.get('sections'), list) and len(norm['sections']) == 1 and isinstance(schema, dict):
+def _allowed_section_headings(schema):
+    if isinstance(schema, dict):
         sec_props = (((schema.get('properties') or {}).get('sections') or {}).get('items') or {}).get('properties') or {}
         heading_enum = (sec_props.get('heading') or {}).get('enum')
-        if isinstance(heading_enum, list) and len(heading_enum) == 1 and isinstance(norm['sections'][0], dict):
-            sec0 = dict(norm['sections'][0])
-            if sec0.get('heading') != heading_enum[0]:
-                sec0['heading'] = heading_enum[0]
-                norm = dict(norm, sections=[sec0])
+        if isinstance(heading_enum, list) and heading_enum:
+            return list(heading_enum)
+    stage = os.environ.get('UNCLE_STATUS_STAGE', '')
+    if stage.startswith('project-plan-section-'):
+        sec_name = stage[len('project-plan-section-'):]
+        try:
+            import project_plan_sections as pps
+            if sec_name in pps.WORKERS:
+                return list(pps.titles(sec_name))
+        except Exception:
+            pass
+    return None
+
+
+def _normalize_packet_for_schema(value, schema):
+    norm = _normalize_sections_structure(value)
+    if isinstance(norm, dict) and isinstance(norm.get('sections'), list):
+        allowed = _allowed_section_headings(schema)
+        secs = list(norm['sections'])
+        if allowed and len(allowed) == 1 and len(secs) == 1 and isinstance(secs[0], dict):
+            sec0 = dict(secs[0])
+            if sec0.get('heading') != allowed[0]:
+                sec0['heading'] = allowed[0]
+                secs = [sec0]
+        # Merge duplicate headings and fold stray unknown headings (e.g. 'Notes') into the preceding allowed section.
+        merged, by_heading = [], {}
+        for item in secs:
+            if not isinstance(item, dict):
+                merged.append(item)
+                continue
+            h = item.get('heading')
+            blocks = list(item.get('blocks') or [])
+            if allowed and h not in allowed and merged and isinstance(merged[-1], dict):
+                prev = dict(merged[-1])
+                pblocks = list(prev.get('blocks') or [])
+                if h:
+                    pblocks.append({'kind': 'heading', 'level': '3', 'text': str(h)})
+                pblocks.extend(blocks)
+                prev['blocks'] = pblocks
+                merged[-1] = prev
+                by_heading[prev.get('heading')] = prev
+                continue
+            if h in by_heading:
+                prev = by_heading[h]
+                prev['blocks'] = list(prev.get('blocks') or []) + blocks
+                continue
+            sec_copy = dict(item, blocks=blocks)
+            merged.append(sec_copy)
+            if h:
+                by_heading[h] = sec_copy
+        norm = dict(norm, sections=merged)
     return _coerce_for_schema(norm, schema)
 
 
@@ -717,13 +762,18 @@ def _check_required_section_headings(value, schema):
     """For project-plan-section-model-packet, reject packets missing any required section heading."""
     if not isinstance(value, dict) or value.get('kind') != 'project-plan-section-model-packet':
         return
-    if not isinstance(schema, dict):
+    allowed = _allowed_section_headings(schema)
+    if not allowed:
         return
-    sec_props = (((schema.get('properties') or {}).get('sections') or {}).get('items') or {}).get('properties') or {}
-    allowed = (sec_props.get('heading') or {}).get('enum')
-    if not isinstance(allowed, list) or len(allowed) <= 1:
-        return
-    seen = {s.get('heading') for s in (value.get('sections') or []) if isinstance(s, dict)}
+    seen = set()
+    for s in (value.get('sections') or []):
+        if isinstance(s, dict):
+            h = s.get('heading')
+            if h not in allowed:
+                raise ValueError('$.sections heading %r is not one of %s' % (h, allowed))
+            if h in seen:
+                raise ValueError('$.sections heading %r is written twice' % h)
+            seen.add(h)
     missing = [h for h in allowed if h not in seen and h != 'Parallel verification groups']
     if missing:
         raise ValueError('$.sections is missing required sections: %s' % ', '.join(missing))

@@ -1426,6 +1426,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
                                  'set `test: { include: [\'**/*.test.{js,jsx,ts,tsx}\'] }` in `vite.config.js`/`vitest.config.js` so Vitest never collects Playwright `*.spec.*` files, '
                                  'set `timeout: 5000, expect: { timeout: 2000 }` in `playwright.config.js`, '
+                                 'use `data-testid` or `getByRole(\'button\', { name: \'...\', exact: true })` (NEVER substring `button:has-text("+")`), '
                                  'keep selectors consistent between UI and tests, mentally verify every test expectation before writing so tests pass on the first run, and keep tests concise '
                                  '(5-7 focused tests per file with UNIQUE titles, under 70 lines each, no duplicates; for keyboard tests use `page.keyboard.type(...)` or `press` matching `event.key`). Then run ONE combined bash call: '
                                  '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test --reporter=line` '

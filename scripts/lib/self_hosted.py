@@ -1359,7 +1359,7 @@ def validate_investigation(document, text):
                 raise ValueError('Plan requires numbered implementation steps with explicit `Owns: ...` file lists '
                                  '(for example: 1. Scaffold — Owns: `package.json`, `vite.config.js`) '
                                  'under `## Implementation order` covering every planned and protected file')
-        return
+        return repaired
     if document in ('IMPLEMENTATION_NOTES.md', 'REPAIR_NOTES.md'):
         # These handoffs are preserved as Markdown fragments by the driver.
         # Use their explicit section contract for both tool writes and capture;

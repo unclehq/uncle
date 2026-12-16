@@ -183,6 +183,30 @@ _VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:(?:\d+[.)][ \t]+)?(?:(?:E
 _CANONICAL_VERIFICATION = re.compile(r'^##[ \t]+Verification commands[ \t]*$', re.M | re.I)
 
 
+def _dedupe_verification_sections(text):
+    """Drop duplicate Verification commands sections, keeping the first fenced one."""
+    matches = list(_VERIFICATION_HEADING.finditer(text))
+    if len(matches) <= 1:
+        return text, None
+    spans = []
+    for m in matches:
+        level = len(m.group(1))
+        following = re.compile(r'^#{1,%d}[ \t]+\S' % level, re.M).search(text, m.end())
+        end = following.start() if following else len(text)
+        spans.append((m.start(), end, '```' in text[m.end():end]))
+    keep = next((i for i, (_, _, fenced) in enumerate(spans) if fenced), 0)
+    out = []
+    cursor = 0
+    for i, (start, end, _) in enumerate(spans):
+        if i == keep:
+            continue
+        out.append(text[cursor:start])
+        cursor = end
+    out.append(text[cursor:])
+    cleaned = re.sub(r'\n{3,}', '\n\n', ''.join(out))
+    return cleaned, 'removed %d duplicate Verification commands section(s)' % (len(spans) - 1)
+
+
 def _normalize_verification_heading(text):
     """Normalize `## 14. Verification commands` or `### Verification command block` to `## Verification commands`."""
     if _CANONICAL_VERIFICATION.search(text):
@@ -289,8 +313,10 @@ _RULES = {
     'MANUAL_CHECKLIST.md': (_strip_preamble,),
     'VERIFICATION_REPORT.md': (_strip_preamble,),
     'PREFLIGHT_REPORT.md': (_strip_preamble,),
-    'PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
-    'UPDATED_PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'PROJECT_PLAN.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'UPDATED_PROJECT_PLAN.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'project-plan-investigation.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
+    'updated-plan-investigation.md': (_dedupe_verification_sections, _normalize_verification_heading, _fence_verification_commands, _normalize_implementation_table),
 }
 
 

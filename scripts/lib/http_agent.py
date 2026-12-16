@@ -462,7 +462,10 @@ def run_tool(policy, name, arguments):
             if path in policy.draft_checks:
                 policy.drafts[path] = content
                 try:
-                    policy.draft_checks[path](content)
+                    repaired_content = policy.draft_checks[path](content)
+                    if isinstance(repaired_content, str):
+                        content = repaired_content
+                        policy.drafts[path] = content
                 except ValueError as error:
                     policy.draft_errors[path] = str(error)
                     return ('error: draft retained, not published: %s. Use edit_file on this path with a unique '

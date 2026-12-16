@@ -709,6 +709,22 @@ def _normalize_packet_for_schema(value, schema):
     return _coerce_for_schema(norm, schema)
 
 
+def _check_required_section_headings(value, schema):
+    """For project-plan-section-model-packet, reject packets missing any required section heading."""
+    if not isinstance(value, dict) or value.get('kind') != 'project-plan-section-model-packet':
+        return
+    if not isinstance(schema, dict):
+        return
+    sec_props = (((schema.get('properties') or {}).get('sections') or {}).get('items') or {}).get('properties') or {}
+    allowed = (sec_props.get('heading') or {}).get('enum')
+    if not isinstance(allowed, list) or len(allowed) <= 1:
+        return
+    seen = {s.get('heading') for s in (value.get('sections') or []) if isinstance(s, dict)}
+    missing = [h for h in allowed if h not in seen and h != 'Parallel verification groups']
+    if missing:
+        raise ValueError('$.sections is missing required sections: %s' % ', '.join(missing))
+
+
 def answer_already_given(text, schema):
     """The final JSON, as a string, when the model's last message already is a valid answer; else None.
 
@@ -744,6 +760,7 @@ def answer_already_given(text, schema):
             for form in (value, _normalize_packet_for_schema(value, schema)):
                 try:
                     conforms(form, schema)
+                    _check_required_section_headings(form, schema)
                     return json.dumps(form, ensure_ascii=False)
                 except ValueError:
                     continue
@@ -1531,7 +1548,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     # Keep it as a private draft instead of asking the grammar to copy it all.
     # Plain status text still falls through to the initial constrained answer.
     def validate(candidate):
-        conforms(json.loads(candidate), final_schema)
+        parsed = json.loads(candidate)
+        conforms(parsed, final_schema)
+        _check_required_section_headings(parsed, final_schema)
 
     def repair_answer(draft, error):
         learned.retried = True

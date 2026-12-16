@@ -1386,6 +1386,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
     writes_done = 0
     write_nudged = False
+    hard_write_nudged = False
     test_bash_ran = False
     test_nudged = False
     for turn_number in range(0 if schema_first else turns):
@@ -1396,12 +1397,12 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate')
                            or stage_name.startswith('execute-checklist-worker-')) else 5
         if (not write_nudged and policy.write and writes_done == 0 and (seen_reads or seen_bash)
-                and not policy.drafts and not policy.draft_errors and turn_number == nudge_turn and turns >= 6):
+                and not policy.drafts and not policy.draft_errors and turn_number >= nudge_turn and turns >= 6):
             write_nudged = True
             if stage_name == 'project-plan-investigate':
                 messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
-                                 'interpretation — write `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '
-                                 'in ONE concise pass (~150-200 lines, under 10 KB total, crisp 1-line table rows) with a single '
+                                 'interpretation — write BOTH `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '
+                                 'in ONE parallel turn (~100-140 lines, under 6 KB total, crisp 1-line table rows, terse prose) with a single '
                                  'direct `## Verification commands` block (no `sh -c`) and numbered `## 12. Implementation order` '
                                  'steps where every step ends with explicit `Owns: `path1`, `path2`` covering every source, '
                                  'config, and test file. For a small web app, do NOT plan `.sh`/shell scripts (such as `scripts/inject-defects.sh`).'})
@@ -1414,7 +1415,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check; if a required element is missing from the DOM, record FAIL immediately instead of retrying). '
                                  'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
             else:
-                messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view` / `mkdir -p` (`write_file` creates parent directories automatically). '
+                messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view` / `mkdir -p` / `find` / `npx playwright --version` (`write_file` creates parent directories automatically). '
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
                                  'in 2-3 parallel batches of 4-5 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files named in the plan (do not invent extra helper modules), '
                                  'ensure stylesheets are imported in `src/main.jsx`, ensure every UI button label matches its handler and every imported symbol exists, '
@@ -1425,9 +1426,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  '`([ -d node_modules ] || npm install --no-audit --no-fund --prefer-offline) && npm run build && npx vitest run && npx playwright test` '
                                  '(WITHOUT `head`/`tail`, NEVER `npx playwright install`, and never re-run `npm install` on subsequent fix runs). Once it passes, immediately write '
                                  '`.uncle/workflow/implementation-notes-investigation.md` and stop.'})
-        elif write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number == 3 and turns > 8:
+        elif write_nudged and not hard_write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number >= 3 and turns > 8:
+            hard_write_nudged = True
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
-                             'Do NOT inspect .uncle/workflow/ again. Call write_file right now to create package.json '
+                             'Do NOT inspect .uncle/workflow/ or run `find` again. Call write_file right now in parallel to create package.json '
                              'and the application source files.'})
         if not warned and turns > 6 and turns - turn_number == 3:
             warned = True
@@ -1609,10 +1611,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 if (len(policy.draft_checks) == 1 and
                         set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
                     result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
-                    if stage_name == 'implementation-investigate' and writes_done > 0 and test_bash_ran:
+                    if ((stage_name == 'implementation-investigate' and writes_done > 0 and test_bash_ran)
+                            or (stage_name == 'project-plan-investigate' and (policy.root / '.gitignore').is_file())):
                         captured.add(next(iter(policy.draft_checks)))
                         if not text:
-                            text = 'Implementation complete and verified.'
+                            text = 'Completed and validated.'
                 else:
                     delivery = os.environ.get('UNCLE_ARTIFACT_DELIVERY')
                     if delivery:

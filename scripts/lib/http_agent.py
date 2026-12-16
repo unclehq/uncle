@@ -1365,6 +1365,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     seen_bash = {}
     seen_edits = {}
     stale_read_turns = 0
+    stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
     writes_done = 0
     write_nudged = False
     for turn_number in range(0 if schema_first else turns):
@@ -1372,10 +1373,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        nudge_turn = 1 if stage in ('implementation-investigate', 'project-plan-investigate') else 5
-        if not write_nudged and policy.write and writes_done == 0 and turn_number == nudge_turn and turns > 8:
+        nudge_turn = 1 if stage_name in ('implementation-investigate', 'project-plan-investigate') else 5
+        if (not write_nudged and policy.write and writes_done == 0 and (seen_reads or seen_bash)
+                and not policy.drafts and not policy.draft_errors and turn_number == nudge_turn and turns > 8):
             write_nudged = True
-            if stage == 'project-plan-investigate':
+            if stage_name == 'project-plan-investigate':
                 messages.append({'role': 'user', 'content': 'Stop inspecting the directory. You already have the requirements '
                                  'interpretation — write `.gitignore` and `.uncle/workflow/project-plan-investigation.md` now '
                                  'with direct `## Verification commands` (no `sh -c`) and numbered `## 12. Implementation order` '
@@ -1388,7 +1390,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'app entry file, keep UI selectors/attributes consistent with tests, keep each test file concise '
                                  '(6-10 focused tests, under 100 lines, no duplicates), then run build + unit + browser tests in '
                                  'one bash call and fix any failure before finishing.'})
-        elif write_nudged and policy.write and writes_done == 0 and stage == 'implementation-investigate' and turn_number == 3 and turns > 8:
+        elif write_nudged and policy.write and writes_done == 0 and stage_name == 'implementation-investigate' and turn_number == 3 and turns > 8:
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
                              'Do NOT inspect .uncle/workflow/ again. Call write_file right now to create package.json '
                              'and the application source files.'})
@@ -1436,7 +1438,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 for identifier in steered:
                     stage.answered(identifier, str(requests))
                 steered.clear()
-        captured, feedback = policy.capture(content, calls)
+        if (stage_name in ('implementation-investigate', 'repair-investigate') and policy.write
+                and writes_done == 0 and (seen_reads or seen_bash) and not draft_nudges):
+            captured, feedback = set(), ''
+        else:
+            captured, feedback = policy.capture(content, calls)
         packet = answer_already_given(text, final_schema) if final_schema is not None else None
         if learned.soft and calls and not policy.write and not policy.shell and packet is None:
             learned.intervene('tools_after_final_request')
@@ -1460,7 +1466,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 raise ValueError('Model returned no final text after one recovery attempt. No successful completion recorded; '
                                  'retry or select another model.')
             missing = [path for path in policy.draft_checks if path not in policy.drafts and path not in policy.draft_errors]
-            if stage in ('implementation-investigate', 'repair-investigate') and policy.write and writes_done == 0 and draft_nudges < 2 and turn_number + 1 < turns:
+            if (stage_name in ('implementation-investigate', 'repair-investigate') and policy.write
+                    and writes_done == 0 and (seen_reads or seen_bash) and draft_nudges < 2 and turn_number + 1 < turns):
                 draft_nudges += 1
                 messages.extend([{'role': 'assistant', 'content': text},
                                  {'role': 'user', 'content': 'You have not written or edited any project files yet. Do NOT write '

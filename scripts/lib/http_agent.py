@@ -1510,6 +1510,12 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 raise ValueError('Model returned no final text after one recovery attempt. No successful completion recorded; '
                                  'retry or select another model.')
             missing = [path for path in policy.draft_checks if path not in policy.drafts and path not in policy.draft_errors]
+            if (policy.write and '<tool_call>' in text and draft_nudges < 2 and turn_number + 1 < turns):
+                draft_nudges += 1
+                messages.extend([{'role': 'assistant', 'content': text},
+                                 {'role': 'user', 'content': 'Your tool call was emitted as raw text (`<tool_call>`) instead of a structured tool call and did not run. '
+                                  'Invoke the tool using the proper tool-calling format now.'}])
+                continue
             if (stage_name in ('implementation-investigate', 'repair-investigate') and policy.write
                     and writes_done == 0 and (seen_reads or seen_bash or '<tool_call>' in text) and draft_nudges < 2 and turn_number + 1 < turns):
                 draft_nudges += 1

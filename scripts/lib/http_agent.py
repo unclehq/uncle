@@ -1094,6 +1094,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     exhausted = False
     warned = False
     draft_nudges = 0
+    failed_call_counts = {}
     for turn_number in range(0 if schema_first else turns):
         # Tell the model when its budget is nearly spent.  A repair stage ran all of its
         # 40 turns probing and ended with an empty message, so the file the driver needs was
@@ -1222,10 +1223,23 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             result = run_tool(policy, name, arguments)
             if policy.preflight_violation:
                 raise ValueError(policy.preflight_violation)
+            tool_failed = result.startswith('error:') or (
+                name == 'bash' and not result.rstrip().endswith('exit status 0]')
+            )
             if name in ('read_file', 'list_dir', 'grep') and not policy.write and not policy.shell:
                 policy.reuse_observations.append((name, arguments, hashlib.sha256(result.encode()).hexdigest()))
-            if name in ('read_file', 'list_dir', 'grep') and len(json.dumps(arguments)) <= 1024:
-                observations.append([name, arguments, hashlib.sha256(result.encode()).hexdigest()])
+            args_json = json.dumps(arguments, sort_keys=True)
+            if (name in ('read_file', 'list_dir', 'grep') or tool_failed) and len(args_json) <= 2048:
+                res_hash = hashlib.sha256(result.encode()).hexdigest()
+                observations.append([name, arguments, res_hash])
+                if tool_failed:
+                    fkey = (name, hashlib.sha256(args_json.encode()).hexdigest(), res_hash)
+                    failed_call_counts[fkey] = failed_call_counts.get(fkey, 0) + 1
+                    if failed_call_counts[fkey] >= 2:
+                        result += (
+                            '\n[note: this exact tool call already failed with the same result; '
+                            'do not repeat it — try a different approach or move on to remaining work.]'
+                        )
             else:
                 observations.append(['progress', uuid.uuid4().hex])
             # Shell output may require interpretation even on exit zero.

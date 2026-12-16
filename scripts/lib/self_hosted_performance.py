@@ -111,12 +111,17 @@ class Budget:
         history = read_json(location(self.root) / 'history.json', []) if self.enabled else []
         if not isinstance(history, list):
             history = []
-        samples = sorted(t for row in history if isinstance(row, dict) and row.get('family') == self.family
-                         and row.get('kind') == self.kind and row.get('outcome') == 'valid'
-                         and isinstance(row.get('answer_samples'), list)
-                         for t in row.get('answer_samples', []) if isinstance(t, int) and t > 0)
+        samples = sorted(
+            max(t for t in row.get('answer_samples', []) if isinstance(t, int) and t > 0)
+            for row in history
+            if isinstance(row, dict) and row.get('family') == self.family
+            and row.get('kind') == self.kind and row.get('outcome') == 'valid'
+            and isinstance(row.get('answer_samples'), list)
+            and any(isinstance(t, int) and t > 0 for t in row.get('answer_samples', []))
+        )
         expected = samples[math.ceil(len(samples) * .9) - 1] if samples else self.DEFAULTS[self.kind]
-        self.expected = min(cap, positive_option('budget-max-tokens', 16384), max(128, expected))
+        floor = 512 if self.kind == 'document' else 128
+        self.expected = min(cap, positive_option('budget-max-tokens', 16384), max(floor, expected))
         self.threshold = min(cap, positive_option('budget-max-tokens', 16384), self.expected * 2)
 
     def intervene(self, reason):

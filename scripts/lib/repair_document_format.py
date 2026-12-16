@@ -179,7 +179,19 @@ def _verdict_last(text):
     return text, None
 
 
-_VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:Exact[ \t]+)?Verification commands(?:[ \t]+block)?[ \t]*$', re.M | re.I)
+_VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:(?:\d+[.)][ \t]+)?(?:Exact[ \t]+)?Verification commands?(?:[ \t]+block)?)[ \t]*$', re.M | re.I)
+_CANONICAL_VERIFICATION = re.compile(r'^##[ \t]+Verification commands[ \t]*$', re.M | re.I)
+
+
+def _normalize_verification_heading(text):
+    """Normalize `## 14. Verification commands` or `### Verification command block` to `## Verification commands`."""
+    if _CANONICAL_VERIFICATION.search(text):
+        return text, None
+    match = _VERIFICATION_HEADING.search(text)
+    if not match:
+        return text, None
+    return text[:match.start()] + '## Verification commands' + text[match.end():], \
+        'normalized Verification commands heading'
 
 
 def _fence_verification_commands(text):
@@ -216,8 +228,8 @@ _RULES = {
     'MANUAL_CHECKLIST.md': (_strip_preamble,),
     'VERIFICATION_REPORT.md': (_strip_preamble,),
     'PREFLIGHT_REPORT.md': (_strip_preamble,),
-    'PROJECT_PLAN.md': (_fence_verification_commands,),
-    'UPDATED_PROJECT_PLAN.md': (_fence_verification_commands,),
+    'PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands),
+    'UPDATED_PROJECT_PLAN.md': (_normalize_verification_heading, _fence_verification_commands),
 }
 
 

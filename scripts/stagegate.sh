@@ -4784,7 +4784,11 @@ run_project_plan_sections_impl() {
 # instead) for anyone who wants to trade that speed for fewer total calls,
 # and =0 turns sectioning off entirely.
 project_plan_sections_enabled() {
-    local setting="${WORKFLOW_PROJECT_PLAN_SECTIONS:-1}"
+    local setting="${WORKFLOW_PROJECT_PLAN_SECTIONS:-}"
+    if [[ -z "$setting" && -f "${UNCLE_CONFIG:-.uncle/config}" ]]; then
+        setting="$(awk '$1 == "project-plan.sections" { print $2; exit }' "${UNCLE_CONFIG:-.uncle/config}" 2>/dev/null || true)"
+    fi
+    setting="${setting:-1}"
     local source="${DOCUMENT_BUDGET_SOURCE:-REQUIREMENTS.md}"
     local minimum="${WORKFLOW_PROJECT_PLAN_SECTIONS_MIN_BYTES:-12000}"
     case "$setting" in
@@ -4919,8 +4923,9 @@ run_stage() {
                 # Shape-only repair of the one unambiguous slip (commands as
                 # `$ cmd` lines with no fence); anything else still fails below.
                 python3 -B "$ROOT/scripts/lib/repair_document_format.py" .uncle/docs/PROJECT_PLAN.md || true
-                python3 "$ROOT/scripts/lib/plan_context.py" export-project-plan \
-                    .uncle/docs/PROJECT_PLAN.md . || exit 1
+                plan_check_repair_once project-plan .uncle/docs/PROJECT_PLAN.md \
+                    python3 "$ROOT/scripts/lib/plan_context.py" export-project-plan \
+                    .uncle/docs/PROJECT_PLAN.md .
                 python3 "$ROOT/scripts/lib/plan_context.py" render-project-plan \
                     .uncle/docs/PROJECT_PLAN.md . || exit 1
                 if [[ -s "$STATE_DIR/project-plan-sections/model.json" ]]; then

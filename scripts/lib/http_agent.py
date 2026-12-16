@@ -624,15 +624,33 @@ def answer_already_given(text, schema):
 
 
 def answer_candidates(text):
+    raw = (text or '').strip()
     body = transport.strip_reasoning(text).strip()
-    if not body:
+    if not body and not raw:
         return []
-    candidates = [match.group(1) for match in re.finditer(r'```(?:json)?\s*(\{.*?\})\s*```', body, re.S)][::-1]
-    if body.startswith('{'):
-        candidates.append(body)
-    first, last = body.find('{'), body.rfind('}')
-    if 0 <= first < last:
-        candidates.append(body[first:last + 1])
+    candidates = []
+    seen = set()
+
+    def add(item):
+        item = (item or '').strip()
+        if item and item not in seen:
+            seen.add(item)
+            candidates.append(item)
+
+    segments = [body]
+    if '</think>' in raw:
+        for seg in raw.split('</think>'):
+            seg = seg.strip()
+            if seg and seg not in segments:
+                segments.append(seg)
+    for seg in segments:
+        for match in list(re.finditer(r'```(?:json)?\s*(\{.*?\})\s*```', seg, re.S))[::-1]:
+            add(match.group(1))
+        if seg.startswith('{'):
+            add(seg)
+        first, last = seg.find('{'), seg.rfind('}')
+        if 0 <= first < last:
+            add(seg[first:last + 1])
     return candidates
 
 
@@ -1377,10 +1395,28 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
 
     drafts = answer_candidates(text)
     if drafts:
+        prepared = drafts[0]
+        for cand in drafts:
+            for attempt in (cand, _close_unclosed_json(cand)):
+                if not attempt:
+                    continue
+                try:
+                    parsed = json.loads(attempt)
+                except ValueError:
+                    continue
+                prepared = json.dumps(parsed, indent=2, ensure_ascii=False)
+                break
+            else:
+                continue
+            break
         try:
-            validate(drafts[0])
+            validate(prepared)
+            usage['constraint_mode'] = 'model answer (already valid; not regenerated)'
+            if stage is not None:
+                stage.final_answer = prepared
+            return prepared, requests
         except ValueError as error:
-            return repair_answer(drafts[0], error)
+            return repair_answer(prepared, error)
     # Compact, single-line JSON: a grammar permits whitespace anywhere, and a model that
     # starts pretty-printing (newline, indent, newline...) can keep going until the token
     # limit without ever writing a character of JSON.

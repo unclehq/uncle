@@ -4494,6 +4494,13 @@ project_plan_section_run() {
     local prompt_flag=--json schema_command=section
     if [[ "${WORKFLOW_PLAN_BLOCKS:-1}" == 1 ]]; then prompt_flag=--blocks; schema_command=section-model; fi
     python3 -B "$helper" prompt "$name" "$directory" "$ROOT/prompts/project-plan-investigate.md" "$prompt" "$prompt_flag" || return 1
+    if [[ -s "$directory/$name.retry-feedback" ]]; then
+        {
+            printf '\n\n## Validation feedback from previous attempt (fix this defect)\n\n'
+            cat "$directory/$name.retry-feedback"
+            printf '\n\nFix the exact validation defect above and output the complete corrected JSON packet.\n'
+        } >> "$prompt"
+    fi
     project_plan_section_budget "$name" "$prompt"
     rm -f "$directory/$name.json"
     if [[ "$delivery" == hosted ]]; then
@@ -4566,12 +4573,20 @@ project_plan_section_settle() {
             fi
         fi
     fi
-    project_plan_section_finish "$name" "$directory" "$delivery" && { : > "$directory/$name.done"; return 0; }
+    local finish_err="$directory/$name.retry-feedback"
+    rm -f "$finish_err"
+    if project_plan_section_finish "$name" "$directory" "$delivery" 2> "$finish_err"; then
+        rm -f "$finish_err"
+        : > "$directory/$name.done"
+        return 0
+    fi
+    [[ -s "$finish_err" ]] && cat "$finish_err" >&2
     echo "Project plan section $name delivered nothing usable; running that worker once more."
     # Keep the failed attempt's logs: the rerun overwrites them, and why it failed is the evidence.
     cp "$LOG_DIR/project-plan-section-$name.jsonl" "$LOG_DIR/project-plan-section-$name.attempt1.jsonl" 2>/dev/null || true
     cp "$LOG_DIR/project-plan-section-$name.log" "$LOG_DIR/project-plan-section-$name.attempt1.log" 2>/dev/null || true
     project_plan_section_run "$name" "$directory" "$delivery" > "$LOG_DIR/project-plan-section-$name.log" 2>&1 || true
+    rm -f "$finish_err"
     project_plan_section_finish "$name" "$directory" "$delivery" || { echo "Project plan section $name wrote nothing." >&2; return 1; }
     : > "$directory/$name.done"
 }

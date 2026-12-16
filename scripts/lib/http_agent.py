@@ -318,8 +318,11 @@ def bash_timeout(requested):
     timeout the model is told so and can run less.
     """
     configured = os.environ.get('WORKFLOW_SELF_HOSTED_BASH_MAX_SECONDS', '').strip()
-    ceiling = int(configured) if configured else 900
-    return max(1, min(int(requested or 120), ceiling))
+    stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
+    checklist_worker = stage_name.startswith('execute-checklist-worker-')
+    default_timeout = 25 if checklist_worker else 120
+    ceiling = int(configured) if configured else (30 if checklist_worker else 900)
+    return max(1, min(int(requested or default_timeout), ceiling))
 
 
 def _bash(policy, command, timeout):

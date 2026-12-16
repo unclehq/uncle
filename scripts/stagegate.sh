@@ -4939,7 +4939,16 @@ run_stage() {
                 fi
             fi
             if [[ "$project_plan_sectioned" == 1 ]] || stage_uses_self_hosted project-plan AGENT; then
-                [[ "$project_plan_sectioned" == 1 ]] || run_initial_planning_agent prompts/project-plan-investigate.md project-plan-investigate
+                if [[ "$project_plan_sectioned" != 1 ]]; then
+                    local pp_prompt="prompts/project-plan-investigate.md" pp_budget=""
+                    pp_budget="$(change_class_budget)"
+                    if [[ -n "$pp_budget" ]]; then
+                        pp_prompt="$STATE_DIR/project-plan-investigate-budget.md"
+                        cp "$ROOT/prompts/project-plan-investigate.md" "$pp_prompt"
+                        printf '%s\n' "$pp_budget" >> "$pp_prompt"
+                    fi
+                    run_initial_planning_agent "$pp_prompt" project-plan-investigate
+                fi
                 if [[ ! -s "$project_plan_investigation" ]]; then
                     python3 "$ROOT/scripts/lib/recover_investigation.py" \
                         "$LOG_DIR/project-plan-investigate.jsonl" "$project_plan_investigation" \

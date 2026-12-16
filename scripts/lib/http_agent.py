@@ -1461,7 +1461,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     stage.answered(identifier, str(requests))
                 steered.clear()
         if (stage_name in ('implementation-investigate', 'repair-investigate') and policy.write
-                and writes_done == 0 and (seen_reads or seen_bash) and not draft_nudges):
+                and writes_done == 0 and (seen_reads or seen_bash or '<tool_call>' in text) and not draft_nudges):
             captured, feedback = set(), ''
         else:
             captured, feedback = policy.capture(content, calls)
@@ -1489,7 +1489,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'retry or select another model.')
             missing = [path for path in policy.draft_checks if path not in policy.drafts and path not in policy.draft_errors]
             if (stage_name in ('implementation-investigate', 'repair-investigate') and policy.write
-                    and writes_done == 0 and (seen_reads or seen_bash) and draft_nudges < 2 and turn_number + 1 < turns):
+                    and writes_done == 0 and (seen_reads or seen_bash or '<tool_call>' in text) and draft_nudges < 2 and turn_number + 1 < turns):
                 draft_nudges += 1
                 messages.extend([{'role': 'assistant', 'content': text},
                                  {'role': 'user', 'content': 'You have not written or edited any project files yet. Do NOT write '
@@ -1564,7 +1564,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 seen_bash.clear()
                 stale_read_turns = 0
                 all_stale_reads = False
-                writes_done += 1
+                if not str(arguments.get('path', '')).lstrip('./').startswith('.uncle/'):
+                    writes_done += 1
                 if stage_name == 'implementation-investigate' and name == 'write_file' and writes_done == 1 and len(calls) == 1:
                     result += '\n[tip: batch 3-5 independent write_file calls in parallel in your next turn to finish faster]'
                 if name == 'write_file':

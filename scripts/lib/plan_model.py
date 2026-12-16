@@ -353,9 +353,18 @@ def import_markdown(narrative):
         for flag, s in zip(impl_flags, sections)
     ]
     prefer_owned_impl = sum(impl_flags) > 1 and any(impl_has_owns)
+    best_impl = None
+    if sum(impl_has_owns) > 1:
+        owned_idxs = [i for i, ok in enumerate(impl_has_owns) if ok]
+        step_nums = [st['number'] for i in owned_idxs for st in plan_steps.extract_body(sections[i]['body'])[0]]
+        if len(step_nums) != len(set(step_nums)):
+            best_impl = max(owned_idxs, key=lambda i: len(plan_steps.extract_body(sections[i]['body'])[0]))
     for number, section in enumerate(sections, 1):
         sid = 's%d' % number
-        implementation = impl_has_owns[number - 1] if prefer_owned_impl else impl_flags[number - 1]
+        if best_impl is not None:
+            implementation = (number - 1 == best_impl)
+        else:
+            implementation = impl_has_owns[number - 1] if prefer_owned_impl else impl_flags[number - 1]
         blocks = (implementation_blocks(section['body'], sid) if implementation else
                   parse_blocks(section['body'], sid, allow_steps=not has_implementation))
         model['sections'].append({'id': sid, 'heading': re.sub(r'^#+\s*', '', section['heading']).strip(),

@@ -347,9 +347,15 @@ def import_markdown(narrative):
     if match:
         title, intro = match.group(1).strip(), preamble.split('\n', 1)[1].strip() if '\n' in preamble else ''
     model = {'title': title, 'intro': intro, 'sections': []}
+    impl_flags = [bool(re.search(r'Implementation (?:order|sequence|steps|plan)', s['heading'], re.I)) for s in sections]
+    impl_has_owns = [
+        flag and any(st.get('owns') for st in plan_steps.extract_body(s['body'])[0])
+        for flag, s in zip(impl_flags, sections)
+    ]
+    prefer_owned_impl = sum(impl_flags) > 1 and any(impl_has_owns)
     for number, section in enumerate(sections, 1):
         sid = 's%d' % number
-        implementation = re.search(r'Implementation (?:order|sequence|steps|plan)', section['heading'], re.I)
+        implementation = impl_has_owns[number - 1] if prefer_owned_impl else impl_flags[number - 1]
         blocks = (implementation_blocks(section['body'], sid) if implementation else
                   parse_blocks(section['body'], sid, allow_steps=not has_implementation))
         model['sections'].append({'id': sid, 'heading': re.sub(r'^#+\s*', '', section['heading']).strip(),

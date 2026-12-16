@@ -258,6 +258,16 @@ range must accept the installed Node major. Record resolved versions in the
 lockfile; reuse a compatible installation. If an approved plan conflicts,
 report it through the existing review/repair path; do not silently edit it.
 
+Keep exact filenames for every protected verification path named in the plan
+(never rename a planned `.js` test file to `.jsx`; use `React.createElement` or
+configure Vite/Vitest to transform JSX). When a web project uses both Vitest
+and Playwright, keep their test discovery strictly disjoint: in
+`vitest.config.js`, load `@vitejs/plugin-react` for React projects and exclude
+Playwright specs (`exclude: ['**/*.spec.*', 'node_modules/**']`); in
+`playwright.config.js`, set `testMatch: '**/*.spec.*'` so Playwright never
+loads Vitest files, and configure `webServer` (with `reuseExistingServer: true`)
+so standalone `npx playwright test` starts the app server automatically.
+
 ## Project-native verification and module contracts
 
 Choose verification from the project's actual language, framework, runtime, and

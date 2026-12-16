@@ -179,7 +179,7 @@ def _verdict_last(text):
     return text, None
 
 
-_VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:(?:\d+[.)][ \t]+)?(?:Exact[ \t]+)?Verification commands?(?:[ \t]+block)?)[ \t]*$', re.M | re.I)
+_VERIFICATION_HEADING = re.compile(r'^(#{1,6})[ \t]+(?:(?:\d+[.)][ \t]+)?(?:(?:Exact|Automated)[ \t]+)?Verification commands?(?:[ \t]+block)?)[ \t]*$', re.M | re.I)
 _CANONICAL_VERIFICATION = re.compile(r'^##[ \t]+Verification commands[ \t]*$', re.M | re.I)
 
 
@@ -233,17 +233,24 @@ _RULES = {
 }
 
 
-def repair(path):
-    path = Path(path)
-    rules = _RULES.get(path.name)
+def repair_text(name, text):
+    rules = _RULES.get(name)
     if not rules:
-        return []
-    text = original = path.read_text(encoding='utf-8')
+        return text, []
     applied = []
     for rule in rules:
         text, note = rule(text)
         if note:
             applied.append(note)
+    return text, applied
+
+
+def repair(path):
+    path = Path(path)
+    if path.name not in _RULES:
+        return []
+    original = path.read_text(encoding='utf-8')
+    text, applied = repair_text(path.name, original)
     if not applied or text == original:
         return []
     path.write_text(text, encoding='utf-8')

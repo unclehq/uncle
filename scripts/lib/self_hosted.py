@@ -1343,7 +1343,9 @@ def validate_investigation(document, text):
     exports and validates the adopted file through its ordinary handoff.
     """
     if document in ('PROJECT_PLAN.md', 'UPDATED_PROJECT_PLAN.md'):
-        return validate_plan(text, protected=document == 'UPDATED_PROJECT_PLAN.md')
+        import repair_document_format
+        repaired, _ = repair_document_format.repair_text(document, text)
+        return validate_plan(repaired, protected=document == 'UPDATED_PROJECT_PLAN.md')
     if document in ('IMPLEMENTATION_NOTES.md', 'REPAIR_NOTES.md'):
         # These handoffs are preserved as Markdown fragments by the driver.
         # Use their explicit section contract for both tool writes and capture;

@@ -241,8 +241,11 @@ def interpretation_counts(project):
     """(required functionality items, definition-of-done rows) in the approved interpretation. Pure: no logging. A section
     with R-n/D-n (or AR-n/AC-n) ids counts the ids; a section without any counts its structure. Each section is decided on its own."""
     sections = interpretation(project)
-    return (_section_count(sections.get('required_functionality', ''), r'\b(?:R|RF|FR)-\d+'),
-            _section_count(sections.get('definition_of_done', ''), r'\b(?:D|AR|AC)-\d+'))
+    req = _section_count(sections.get('required_functionality', ''), r'\b(?:R|RF|FR)-\d+')
+    crit = _section_count(sections.get('definition_of_done', ''), r'\b(?:D|AR|AC)-\d+')
+    if crit == 0 and sections.get('user_visible_behaviors'):
+        crit = _section_count(sections.get('user_visible_behaviors', ''), r'\b(?:UB|UVB|B)-\d+')
+    return (req, crit)
 
 
 def criteria_text(family, project):

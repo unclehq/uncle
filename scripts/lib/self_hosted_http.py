@@ -293,9 +293,16 @@ def compatible_post(values, body, timeout, url=None):
     answer_cap = body.get('max_tokens', body.get('options', {}).get('num_predict'))
     if answer_cap is None:
         return _compatible_output_post(values, body, timeout, url)
-    # OpenAI max_tokens and Ollama num_predict include reasoning. Even servers
-    # that omit/reject reasoning_effort may still think, so always reserve room.
-    reserve = output_cap(2 ** 31 - 1, 'reasoning-output-tokens')
+    # OpenAI max_tokens and Ollama num_predict include reasoning. Reserve extra
+    # reasoning room only when thinking is not explicitly disabled.
+    configured = configure_request_options(values) if isinstance(values, dict) else {}
+    req_opts = configured.get('_request_options') or {}
+    thinking_disabled = (
+        req_opts.get('reasoning_effort') in ('none', 'off') or
+        (isinstance(req_opts.get('chat_template_kwargs'), dict) and
+         req_opts['chat_template_kwargs'].get('enable_thinking') is False)
+    )
+    reserve = 0 if thinking_disabled else output_cap(2 ** 31 - 1, 'reasoning-output-tokens')
     body = dict(body)
     if 'max_tokens' in body:
         body['max_tokens'] = answer_cap + reserve
@@ -303,7 +310,20 @@ def compatible_post(values, body, timeout, url=None):
         body['options'] = dict(body['options'], num_predict=answer_cap + reserve)
     token = ANSWER_CAP.set(answer_cap)
     try:
-        data = _compatible_output_post(values, body, timeout, url)
+        while True:
+            try:
+                data = _compatible_output_post(values, body, timeout, url)
+                break
+            except HTTPError as error:
+                detail = _error_detail(error)
+                cur_max = body.get('max_tokens')
+                if not (error.code == 400 and isinstance(cur_max, int) and cur_max > 2048 and
+                        ('context_length_exceeded' in detail or 'context capacity' in detail)):
+                    raise
+                next_max = max(2048, cur_max // 2)
+                if next_max >= cur_max:
+                    raise
+                body = dict(body, max_tokens=next_max)
         # Non-streaming fallback cannot interrupt generation, but still checks
         # the answer before capture or tool execution. Native Ollama reports
         # thinking separately and eval_count as the combined completion total.

@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# Stages that write or transcribe a document from inputs that are already decided do not need
-# the model to think first. On Claude that thinking is about half a section worker's output
-# tokens and half its wall clock (invariants worker: 4,257 -> 2,132 tokens, 27s -> 14s, same
-# packet size), and `--effort low` does not turn it off.
+# All stages default to thinking/reasoning off for speed across runners.
 #
-# Test review and the final audit judge from evidence the driver hands them (the plan, the reports, the green check), and the
-# per-stage config used to say thinking false by hand; they run without thinking too, on every runner.
-#
-# Judgment stays on: implementation, repair, adversarial-review, manual-checklist, derive-brief, and
-# project-plan-stage-duties (the whole-plan consistency check, which is what finds contradictions
-# between independently written sections).
-#
-# The self-hosted runner follows the same list (scripts/lib/self_hosted_http.py, thinking_off_stage), kept in step by
-# scripts/tests/thinking-off-parity-test.sh.
+# The self-hosted runner follows the same rule (scripts/lib/self_hosted_http.py, thinking_off_stage).
 #
 #   WORKFLOW_THINKING=on             restores thinking for every stage
 #   WORKFLOW_THINKING_OFF_EXTRA      extra space-separated stage globs to switch off
@@ -29,24 +18,9 @@
 
 # uncle_stage_thinking_off <stage>: succeed when the stage should run without thinking.
 uncle_stage_thinking_off() {
-    local stage="$1" pattern frozen=0
+    local stage="$1"
     [[ "${WORKFLOW_THINKING:-auto}" != on ]] || return 1
-    case "$stage" in
-        requirements|requirements-investigate|project-plan|project-plan-investigate|project-plan-section-*) return 0 ;;
-        updated-plan|updated-plan-*|updated-change-plan|updated-change-plan-*) return 0 ;;
-        preflight|preflight-*|preview-build|preview-build-*|module-interfaces|classify-change) return 0 ;;
-        execute-checklist|execute-checklist-*) return 0 ;;
-        test-review|test-review-*|final-audit|final-audit-*) return 0 ;;
-    esac
-    # The operator's extra globs must not expand against the working directory.
-    [[ $- == *f* ]] && frozen=1
-    set -f
-    for pattern in ${WORKFLOW_THINKING_OFF_EXTRA:-}; do
-        # shellcheck disable=SC2254
-        case "$stage" in $pattern) [[ "$frozen" == 1 ]] || set +f; return 0 ;; esac
-    done
-    [[ "$frozen" == 1 ]] || set +f
-    return 1
+    [[ -n "$stage" ]]
 }
 
 # uncle_runner_accepts_no_thinking <runner> <model>: succeed when Codex or Kimi takes the

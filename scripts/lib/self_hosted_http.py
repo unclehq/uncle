@@ -84,20 +84,17 @@ def request_options(stage=None, config=None):
     return _lookup_request_options(stage, config)[1]
 
 
-# The stages that run without thinking are the same on every runner (scripts/lib/thinking-off.sh, uncle_stage_thinking_off: claude
-# gets MAX_THINKING_TOKENS=0, codex and kimi their no-thinking effort). Self-hosted gets the equivalent here: unless the operator
-# configured request options for the stage (an explicit {} included), those stages' requests turn thinking off, the setting the
-# updated-plan retry path already sends. WORKFLOW_THINKING=on restores thinking everywhere, and WORKFLOW_THINKING_OFF_EXTRA adds
-# stage globs, exactly as for the other runners. Keep THINKING_OFF_STAGES in step with thinking-off.sh (a test compares them).
-THINKING_OFF_STAGES = (
-    'requirements', 'requirements-investigate', 'project-plan', 'project-plan-investigate', 'project-plan-section-*',
-    'updated-plan', 'updated-plan-*', 'updated-change-plan', 'updated-change-plan-*',
-    'preflight', 'preflight-*', 'preview-build', 'preview-build-*', 'module-interfaces', 'classify-change',
-    'execute-checklist', 'execute-checklist-*', 'test-review', 'test-review-*', 'final-audit', 'final-audit-*')
+# All stages default to reasoning and thinking off for speed across runners (scripts/lib/thinking-off.sh,
+# uncle_stage_thinking_off). Self-hosted gets the equivalent here: unless the operator configured request
+# options for the stage (an explicit {} included), requests send reasoning_effort="none" and
+# chat_template_kwargs.enable_thinking=False. WORKFLOW_THINKING=on restores thinking everywhere.
+THINKING_OFF_STAGES = ('*',)
 
 
 def thinking_off_stage(stage):
     import fnmatch
+    if not stage:
+        return False
     if os.environ.get('WORKFLOW_THINKING', 'auto') == 'on' or os.environ.get('WORKFLOW_WORKER_THINKING', '').lower() in ('on', '1', 'true'):
         return False
     patterns = THINKING_OFF_STAGES + tuple(os.environ.get('WORKFLOW_THINKING_OFF_EXTRA', '').split())
@@ -107,7 +104,7 @@ def thinking_off_stage(stage):
 def worker_default_options(stage, found):
     if found or not thinking_off_stage(stage or ''):
         return None
-    return {'chat_template_kwargs': {'enable_thinking': False}}
+    return {'reasoning_effort': 'none', 'chat_template_kwargs': {'enable_thinking': False}}
 
 
 def configure_request_options(values, stage=None, config=None):

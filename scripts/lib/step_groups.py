@@ -147,9 +147,23 @@ SCAFFOLD_PATH = re.compile(r'(^|/)(package\.json|package-lock\.json|npm-shrinkwr
 ENTRY_FILE = re.compile(r'(^|/)(index\.html|main\.[cm]?[jt]sx?|App\.[cm]?[jt]sx?)$', re.I)
 
 
+def _effective_paths(paths):
+    """When the separate `tests` stage owns test files (UNCLE_TESTS_SEPARATE=1),
+    a step that declares both application source and a test file will have its
+    test file stripped/frozen before the worker runs. Ignore those stripped test
+    paths when classifying role, module status, and wave rank so source steps
+    still merge cleanly into one worker and run in one wave beside scaffold."""
+    paths = {p for p in paths if p}
+    if os.environ.get('UNCLE_TESTS_SEPARATE') == '1' and paths and '*' not in paths:
+        non_test = {p for p in paths if not TEST_PATH.search(p)}
+        if non_test:
+            return non_test
+    return paths
+
+
 def role(paths):
     """'test', 'scaffold' or 'app' when every owned path agrees; 'mixed' for anything else, including a step that owns `*`."""
-    paths = {p for p in paths if p}
+    paths = _effective_paths(paths)
     if not paths or '*' in paths:
         return 'mixed'
     kinds = {'test' if TEST_PATH.search(p) else 'scaffold' if SCAFFOLD_PATH.search(p) else 'app' for p in paths}
@@ -209,7 +223,7 @@ def is_module(paths):
     Such a step is not a layer. Its worker writes code and the tests for that code together, so it can run those tests itself, and
     nothing it owns waits on another worker's files except through a declared contract. Scaffold files alone, tests alone, `*` and a
     step that declares nothing are not modules."""
-    paths = {p for p in paths if p}
+    paths = _effective_paths(paths)
     if not paths or '*' in paths:
         return False
     has_tests = any(TEST_PATH.search(p) for p in paths)

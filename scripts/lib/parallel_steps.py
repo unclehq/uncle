@@ -335,7 +335,7 @@ def publish_worker_end(spec, result):
                 pass
 
 
-def run_step(spec, results):
+def run_step(spec, results, on_done=None):
     """One step in its own mirror of the tree. Never raises into the caller:
     this runs on a bare `threading.Thread` (not a ThreadPoolExecutor future),
     so an exception that escapes here does not propagate anywhere -- it only
@@ -375,6 +375,11 @@ def run_step(spec, results):
         publish_worker_end(spec, results[number])
     except Exception:
         pass
+    if on_done is not None:
+        try:
+            on_done(spec, results[number])
+        except Exception:
+            pass
 
 
 def step_env(step):
@@ -594,9 +599,16 @@ def main():
                 time.sleep(0.2 * number)
         if os.environ.get('UNCLE_LINK_DEPENDENCIES') == '1':
             link_dependencies(project, sandbox)
+        env = step_env(step)
+        step_declared = sorted(owned.get(number, set()))
+        step_owned = sorted(owned.get(number, set()) | set(allowlist))
+        if step_declared:
+            env['UNCLE_STEP_DECLARED_PATHS'] = json.dumps(step_declared)
+        if step_owned:
+            env['UNCLE_STEP_OWNED_PATHS'] = json.dumps(step_owned)
         return {'number': number, 'project': project, 'sandbox': str(sandbox),
                 'command': step['command'], 'log': step['log'],
-                'env': step_env(step),
+                'env': env,
                 'baseline': snapshot(sandbox, project), 'gitignore_before': read_text(sandbox / '.gitignore')}
 
     try:
@@ -612,8 +624,55 @@ def main():
 
     project_before = snapshot(project, project)
     ignore_before = read_text(Path(project) / '.gitignore')
+    preinstall_lock = threading.Lock()
+    preinstall = {'started': False, 'thread': None, 'stage': None, 'pkg_bytes': None, 'ok': False}
+
+    def maybe_preinstall(spec, res):
+        """When a scaffold worker finishes package.json early while slower source
+        workers are still running, run npm install in an isolated staging dir so
+        node_modules is ready to move into place immediately after merge."""
+        if (len(specs) < 2 or res.get('exit') != 0
+                or 'package.json' not in (res.get('wrote') or ())
+                or os.environ.get('WORKFLOW_WAVE_INSTALL', '1') != '1'
+                or (Path(project) / 'node_modules').is_dir()
+                or not shutil.which('npm')):
+            return
+        src_pkg = Path(spec['sandbox']) / 'package.json'
+        if not src_pkg.is_file():
+            return
+        with preinstall_lock:
+            if preinstall['started']:
+                return
+            preinstall['started'] = True
+        try:
+            pkg_bytes = src_pkg.read_bytes()
+            stage = base / '_npm-preinstall'
+            shutil.rmtree(stage, ignore_errors=True)
+            stage.mkdir(parents=True, exist_ok=True)
+            (stage / 'package.json').write_bytes(pkg_bytes)
+            src_lock = Path(spec['sandbox']) / 'package-lock.json'
+            if src_lock.is_file():
+                shutil.copy2(src_lock, stage / 'package-lock.json')
+            preinstall['stage'] = stage
+            preinstall['pkg_bytes'] = pkg_bytes
+
+            def _run_npm():
+                try:
+                    done = subprocess.run(
+                        ['npm', 'install', '--prefer-offline', '--no-audit', '--no-fund', '--loglevel=error'],
+                        cwd=str(stage), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    preinstall['ok'] = done.returncode == 0 and (stage / 'node_modules').is_dir()
+                except OSError:
+                    preinstall['ok'] = False
+
+            t = threading.Thread(target=_run_npm, daemon=True)
+            preinstall['thread'] = t
+            t.start()
+        except OSError:
+            pass
+
     for spec in specs:
-        thread = threading.Thread(target=run_step, args=(spec, results))
+        thread = threading.Thread(target=run_step, args=(spec, results, maybe_preinstall))
         thread.start()
         threads.append(thread)
     for thread in threads:
@@ -640,6 +699,10 @@ def main():
 
     violations = merge(project, numbers, results, owned, allowlist)
     if violations:
+        if preinstall['stage'] is not None:
+            if preinstall['thread'] is not None:
+                preinstall['thread'].join(timeout=15)
+            shutil.rmtree(preinstall['stage'], ignore_errors=True)
         for number, stray in sorted(violations.items()):
             print('Step %d wrote files it did not declare: %s'
                   % (number, ', '.join(stray)), file=sys.stderr)
@@ -647,6 +710,27 @@ def main():
               'partition it implies is not safe to act on.', file=sys.stderr)
         print('Sandboxes kept under %s' % base, file=sys.stderr)
         return 3
+
+    if preinstall['thread'] is not None:
+        preinstall['thread'].join(timeout=60)
+        stage = preinstall['stage']
+        try:
+            proj_pkg = Path(project) / 'package.json'
+            proj_nm = Path(project) / 'node_modules'
+            if (preinstall['ok'] and stage is not None and (stage / 'node_modules').is_dir()
+                    and proj_pkg.is_file() and proj_pkg.read_bytes() == preinstall['pkg_bytes']
+                    and not proj_nm.exists()):
+                os.replace(stage / 'node_modules', proj_nm)
+                os.utime(proj_nm, None)
+                stage_lock = stage / 'package-lock.json'
+                proj_lock = Path(project) / 'package-lock.json'
+                if stage_lock.is_file() and not proj_lock.exists():
+                    os.replace(stage_lock, proj_lock)
+        except OSError:
+            pass
+        finally:
+            if stage is not None:
+                shutil.rmtree(stage, ignore_errors=True)
 
     for number in numbers:
         drop_sandbox(project, base / ('step-%d' % number))

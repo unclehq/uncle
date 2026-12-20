@@ -447,6 +447,25 @@ def run_tool(policy, name, arguments):
             return '\n'.join(found) or 'no matches'
         if name in ('write_file', 'edit_file'):
             path = policy.resolve(arguments.get('path'), writing=True)
+            owned_raw = os.environ.get('UNCLE_STEP_OWNED_PATHS', '').strip()
+            if owned_raw:
+                try:
+                    owned_list = json.loads(owned_raw)
+                except ValueError:
+                    owned_list = []
+                if isinstance(owned_list, list) and owned_list:
+                    rel_posix = path.relative_to(policy.root).as_posix()
+                    allowed = rel_posix.startswith('.uncle/') or any(
+                        rel_posix == p.strip().removeprefix('./').rstrip('/') or
+                        (p.strip().endswith('/') and rel_posix.startswith(p.strip().removeprefix('./')))
+                        for p in owned_list if isinstance(p, str) and p.strip()
+                    )
+                    if not allowed:
+                        if rel_posix == '.gitignore' and os.environ.get('UNCLE_STATUS_STAGE', '').startswith('implementation-step-'):
+                            return 'skipped: .gitignore is managed by the workflow driver; do not write or retry it.'
+                        return ('error: %s is outside this step\'s declared owned paths (%s). '
+                                'Do NOT create or modify files owned by other steps or test lanes — '
+                                'write ONLY your owned files and finish now.' % (rel_posix, ', '.join(owned_list)))
             if name == 'write_file':
                 if path in policy.drafts:
                     return 'error: draft already supplied; use edit_file with unique old_string and only the replacement text'
@@ -462,6 +481,30 @@ def run_tool(policy, name, arguments):
                 if count > 1 and not arguments.get('replace_all'):
                     return 'error: old_string matches %d places; add context or set replace_all' % count
                 content = text.replace(old, new) if arguments.get('replace_all') else text.replace(old, new, 1)
+            cur_stage = os.environ.get('UNCLE_STATUS_STAGE', '')
+            rel_check = path.relative_to(policy.root).as_posix()
+            if (cur_stage.startswith('tests-') and cur_stage != 'tests-complete'
+                    and rel_check.startswith('tests/')
+                    and rel_check.endswith(('.js', '.jsx', '.mjs', '.ts', '.tsx'))):
+                bad_imports = []
+                rel_depth = len(Path(rel_check).parts) - 1
+                for imp in re.findall(r"""from\s+['"](\.[^'"]+)['"]""", content):
+                    resolved = (path.parent / imp).resolve()
+                    exists = resolved.exists() or any((resolved.parent / (resolved.name + ext)).exists()
+                                                      for ext in ('.js', '.jsx', '.mjs', '.ts', '.tsx'))
+                    if exists:
+                        continue
+                    if imp.startswith('../') and not imp.startswith('../src/'):
+                        sib = policy.root / 'tests' / imp[3:]
+                        if rel_depth == 1 and (sib.exists() or any((sib.parent / (sib.name + ext)).exists()
+                                                                   for ext in ('.js', '.jsx', '.mjs'))):
+                            bad_imports.append("%r resolves outside tests/; use './%s' instead" % (imp, imp[3:]))
+                    elif imp.startswith('../src/') and rel_depth >= 2:
+                        bad_imports.append("%r is too shallow for %s; use '%ssrc/%s' (or put the file directly under tests/)"
+                                           % (imp, rel_check, '../' * rel_depth, imp[len('../src/'):]))
+                if bad_imports:
+                    return 'error: broken relative import(s) in %s: %s. Fix the import path(s) now.' % (
+                        rel_check, '; '.join(bad_imports))
             if path in policy.draft_checks:
                 policy.drafts[path] = content
                 try:
@@ -1246,6 +1289,111 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         messages[0]['content'] += (' Collect any missing inputs with tools before composing the artifact. '
                                   'Do not draft the artifact in commentary or alongside a tool call. '
                                   'Deliver it once, as the final JSON answer; it will be schema-validated locally.')
+    stage_name_0 = os.environ.get('UNCLE_STATUS_STAGE', '')
+    _req_bytes = 0
+    for _rp in (policy.root / '.uncle/docs/REQUIREMENTS.md', policy.root / 'REQUIREMENTS.md'):
+        try:
+            if _rp.is_file():
+                _req_bytes = _rp.stat().st_size
+                break
+        except OSError:
+            pass
+    # Scale token/item targets proportionally to requirements size; for large briefs (>=6 KB)
+    # omit tight size caps so complex multi-module specs keep full headroom.
+    _small_brief = _req_bytes < 6000
+    _req_scale = max(1.0, _req_bytes / 1200.0) if _small_brief else 5.0
+    _tok = lambda base, cap: min(cap, int(round(base * _req_scale)))
+    if stage_name_0 == 'requirements-investigate' and _small_brief:
+        _rq_note = (f' Scale detail to the brief (~{_tok(500, 1800)} tokens total, crisp requirements and short table rows, zero filler). '
+                    'Do NOT run bash/ls; read `.uncle/docs/REQUIREMENTS.md` only if not already embedded, then immediately write `.uncle/workflow/requirements-investigation.md` in one call.')
+        messages[0]['content'] += _rq_note
+        messages[-1]['content'] += f'\n\n[Concise format: ~{_tok(500, 1800)} tokens total, terse table rows, zero filler, one write_file call on turn 1.]'
+    elif stage_name_0.startswith('preview-build-part-') and _small_brief:
+        messages[0]['content'] += f' Keep this preview part compact and proportional to the brief (~{_tok(550, 1500)} tokens total, clean minimal code, zero filler).'
+        messages[-1]['content'] += f'\n\n[Concise preview: ~{_tok(550, 1500)} tokens total, clean minimal output.]'
+    elif stage_name_0 == 'project-plan-section-restrictions' and _small_brief:
+        messages[0]['content'] += (f' Keep output proportional to the brief (~{_tok(400, 1200)} tokens total, 1 terse line per item). '
+                                   'Return the final JSON directly on turn 1 without calling any tools.')
+    elif stage_name_0 == 'project-plan-section-tests' and _small_brief:
+        messages[0]['content'] += (f' Keep output proportional to the brief (~{_tok(550, 1600)} tokens total, 1 terse line per row). '
+                                   'Return the final JSON directly on turn 1 without calling any tools.')
+    elif stage_name_0.startswith('project-plan-section-') and _small_brief:
+        messages[0]['content'] += (f' Keep every field and table row concise (~{_tok(350, 1200)} tokens total, zero filler prose). '
+                                   'Return the final JSON directly on turn 1 without calling any tools when inputs are supplied.')
+    elif stage_name_0 == 'project-plan-stage-duties':
+        messages[0]['content'] += (' Do NOT call bash/ls or write app/test files. Complete only the stage-duties check (and `.gitignore` if missing) in 1 turn and finish.')
+    elif stage_name_0 == 'project-plan-investigate':
+        _pp_cap = f' Keep the plan ultra-concise and proportional to the brief (~{_tok(1000, 3000)} tokens, terse 1-line bullets, zero filler).' if _small_brief else ''
+        _pp_note = (_pp_cap + ' Partition steps cleanly with exact `Owns:` file lists and no unnecessary `Depends on:` between independent source steps: '
+                    'keep scaffold/config files (manifest, bundler config, `index.html`, `.uncle/launch.json` — NEVER any `src/` file like `src/main.jsx`, never `.gitignore`, never `playwright.config.*`) in Step 1, '
+                    'application source modules (`src/...`, including `src/main.*`) in pure source step(s) with NO test files mixed into source steps, '
+                    'and all test/harness/config files (`playwright.config.*`, `tests/...`) in the test step (do NOT declare extra unbuilt probe/runner scripts outside `tests/mutations/list.mjs` and the standard test files). '
+                    'Write `.uncle/workflow/project-plan-investigation.md` in ONE `write_file` call on turn 1.')
+        messages[0]['content'] += _pp_note
+        messages[-1]['content'] += '\n\n[Plan structure:' + _pp_note + ']'
+    elif stage_name_0 == 'module-interfaces':
+        _mi_cap = f' (strictly <=35 lines, compact single-line JSON entries, ~{_tok(650, 2200)} tokens, omit prose notes)' if _small_brief else ''
+        _mi_note = (f' The full plan is already in the prompt — do NOT read files or run bash. Immediately write compact JSON{_mi_cap}, '
+                    'spelling out exact literal property names and exact ASCII enum values (e.g. "+", "-", "*", "/" not Unicode symbols) for every Action/Event/state object and every `ui_contract` selector, to the target path in one `write_file` call on turn 1.')
+        messages[0]['content'] += _mi_note
+        messages[-1]['content'] += '\n\n[Contract format:' + _mi_note + ']'
+    elif stage_name_0.startswith('implementation-step-'):
+        _step_cap = f' (lean 30-65 line files, ~{_tok(1350, 3800)} tokens total across all files)' if _small_brief else ''
+        _impl_note = (' Do NOT call `read_file`, `grep`, `glob`, or `bash` — MODULE_INTERFACES and your step spec are already in this prompt, and the driver runs build & tests right after merge. '
+                      f'On turn 1, write ALL files declared in your step\'s `Owns` list in ONE parallel batch of `write_file` calls{_step_cap}, '
+                      'strictly matching every export name, literal Action/Event field name, and `ui_contract` selector in MODULE_INTERFACES; NEVER write files outside your declared `Owns` list, and NEVER touch `.gitignore`. '
+                      'For interactive web UIs: (1) render EVERY control and exact `data-testid` listed in MODULE_INTERFACES `ui_contract` verbatim (do NOT omit or rename a single `data-testid`), and ensure EVERY button click and keyboard handler dispatches the exact `{ type: ... }` action object shape handled by your reducer/logic module (never a bare string!); '
+                      '(2) give non-submit buttons `type="button"` and blur them on click (and call `e.preventDefault()` on mapped `keydown` events, especially `Enter`) so keyboard `Enter` never double-triggers a focused button; '
+                      '(3) copy the EXACT `font-family`, palette colors, and `:root` CSS custom properties from the plan/MODULE_INTERFACES verbatim into your stylesheet, applying page-level `background-image` and `font-family` on `body`, `#root`, and the primary app container, and using the declared palette hexes as explicit solid `background-color`/`color` on primary surfaces and control groups; '
+                      '(4) check state-transition and edge-case handlers (resetting/overwriting input after an operator or result, `Backspace`/delete editing the displayed value even after an evaluation rather than silently no-oping, and error recovery) against the plan\'s stated behaviors. '
+                      'If you own `vite.config.*`, keep unit tests scoped via `test: { include: [\'tests/**/*.test.{js,jsx,ts,tsx}\'], environment: \'jsdom\' }` and do NOT reference a `setupFiles` path unless that file is created; '
+                      'if you own `playwright.config.*`, set `testDir: \'./tests\'` and `testMatch: \'**/*.spec.{js,ts}\'`. Then stop immediately.')
+        messages[0]['content'] += _impl_note
+        if _small_brief:
+            messages[-1]['content'] += f'\n\n[Execution rule: write all owned files in ONE turn (~{_tok(1350, 3800)} tokens total), matching exact MODULE_INTERFACES exports/selectors and plan font-family/palette.]'
+    elif stage_name_0 == 'tests-complete':
+        messages[0]['content'] += (' The defect list and referenced `src/` files are ALREADY EMBEDDED in this prompt — do NOT call `read_file` or `bash`! '
+                                   'You are ONLY adding `file`, `find`, and `replace` inside existing entries of `tests/mutations/list.mjs` so each `find` matches a verbatim line in `src/` ONCE and every `replace` is STRICTLY DIFFERENT from `find` (actually introduces the described defect!). '
+                                   'NEVER change any character of any entry\'s `id`, `breaks`, or `expected_failing_tests` (those are frozen intent — copy them verbatim!). '
+                                   'Update `tests/mutations/list.mjs` in ONE `write_file` call on turn 1 and stop.')
+    elif stage_name_0 == 'tests-harness':
+        _h_cap = f' (~{_tok(850, 2200)} tokens total)' if _small_brief else ''
+        messages[0]['content'] += (' The plan and MODULE_INTERFACES are ALREADY EMBEDDED in this prompt — do NOT call `read_file`, `grep`, `glob`, or `bash`! '
+                                   f'On turn 1, in ONE parallel `write_file` batch{_h_cap}, write the test-runner config and shared helpers directly under `tests/` '
+                                   '(for Playwright web apps, include `playwright.config.js` with `timeout: 8000`, `expect: { timeout: 3000 }`, `testDir: \'./tests\'`, `testMatch: \'**/*.spec.js\'`, `use: { baseURL: \'http://127.0.0.1:5173\' }`, `webServer: { command: \'npx vite --host 127.0.0.1 --port 5173 --strictPort\', url: \'http://127.0.0.1:5173\', reuseExistingServer: true }`, plus a minimal `tests/setup.js` if referenced), '
+                                   'along with `.uncle/workflow/tests/lane-harness.files` and `lane-harness.md`, then stop.')
+        if _small_brief:
+            messages[-1]['content'] += f'\n\n[Execution rule: write ONLY playwright.config.js + tiny tests/helpers.js (~25 lines) + lane-harness.files + lane-harness.md in ONE parallel batch on turn 1 (~{_tok(700, 2000)} tokens total, no read_file/bash).]'
+    elif stage_name_0 == 'tests-mutation':
+        _m_cnt = min(14, max(5, int(round(5 * _req_scale))))
+        _m_cap = f' (~{_m_cnt} high-signal entries, ~{_tok(550, 1800)} tokens total)' if _small_brief else ''
+        messages[0]['content'] += (' The plan, MODULE_INTERFACES, and harness files are ALREADY EMBEDDED in this prompt — do NOT call `read_file`, `grep`, `glob`, or `bash`! '
+                                   f'On turn 1, write a crisp `tests/mutations/list.mjs`{_m_cap} covering the core behaviors and invariants, plus `.uncle/workflow/tests/lane-mutation.files`, `lane-mutation.mutable`, and `lane-mutation.md` in ONE parallel `write_file` batch and stop.')
+        if _small_brief:
+            messages[-1]['content'] += f'\n\n[Execution rule: write ~{_m_cnt} crisp mutation entries + lane-mutation.files/mutable/md in ONE parallel batch on turn 1 (~{_tok(550, 1800)} tokens total, no read_file/bash).]'
+    elif stage_name_0 == 'tests-e2e':
+        _e_cnt = min(14, max(5, int(round(5 * _req_scale))))
+        _e_cap = f' (~{_e_cnt} crisp browser tests, ~{_tok(800, 2200)} tokens total)' if _small_brief else ''
+        messages[0]['content'] += (' The plan, MODULE_INTERFACES, and harness files are ALREADY EMBEDDED in this prompt — do NOT call `read_file`, `grep`, `glob`, or `bash`! '
+                                   'On turn 1, place your Playwright spec directly under `tests/` (matching the plan, e.g. `tests/app.spec.js`, NOT in an unexpected subdirectory) importing sibling helpers as `./helpers.js` / `./playwright-helpers.js` (NEVER `../helpers.js` from `tests/`!). '
+                                   'Verify theme styling via computed styles (`backgroundImage`, `backgroundColor`, `fontFamily`) — include `backgroundImage` when checking palette colors (since accent colors may live in gradients rather than only solid `backgroundColor`), and do not assume CSS custom property names unless explicitly declared in MODULE_INTERFACES. '
+                                   f'Write concise end-to-end specs{_e_cap} AND `.uncle/workflow/tests/lane-e2e.files`/`lane-e2e.md` in ONE parallel `write_file` batch, then stop.')
+        if _small_brief:
+            messages[-1]['content'] += f'\n\n[Execution rule: write ~{_e_cnt} crisp browser tests + lane-e2e.files/md in ONE parallel batch on turn 1 (~{_tok(800, 2200)} tokens total, no read_file/bash).]'
+    elif stage_name_0.startswith('tests-'):
+        _u_cnt = min(14, max(5, int(round(6 * _req_scale))))
+        _u_cap = f' (~{_u_cnt} crisp tests, ~{_tok(900, 2600)} tokens total across the lane)' if _small_brief else ''
+        messages[0]['content'] += (' The plan, MODULE_INTERFACES, and harness files are ALREADY EMBEDDED in this prompt — do NOT call `read_file`, `grep`, `glob`, or `bash`! '
+                                   'On turn 1, place test files directly under `tests/` (matching the plan, NOT nested subdirectories), import `./helpers.js` and `../src/...`, use standard runner assertions without requiring unlisted setup matchers, and double-check every test input and expected output against the requirements. '
+                                   f'Write ONLY your lane\'s concise test files{_u_cap} AND `.uncle/workflow/tests/lane-*.files`/`lane-*.md` in ONE parallel `write_file` batch, then stop.')
+        if _small_brief:
+            messages[-1]['content'] += f'\n\n[Execution rule: write ~{_u_cnt} crisp tests + lane-*.files/md in ONE parallel batch on turn 1 (~{_tok(900, 2600)} tokens total, no read_file/bash).]'
+    elif stage_name_0.startswith('preflight-worker-'):
+        messages[0]['content'] += (' Do NOT copy the repo to `/tmp` or run full test suites. Run at most ONE quick read-only version check if needed, then write your concise JSON packet and stop.')
+    elif stage_name_0.startswith('execute-checklist-worker-'):
+        messages[0]['content'] += (' Do NOT inspect source files. On turn 1, run ONE compact Playwright heredoc script checking ALL assigned check IDs in one browser session (`page.setDefaultTimeout(3000)`), then write your concise JSON packet (~350-550 tokens, 1 short factual sentence per field, zero filler) on turn 2 and stop.')
+    elif '-review-worker-' in stage_name_0 or stage_name_0 in ('final-audit', 'final-audit-investigate'):
+        messages[0]['content'] += (' Keep findings concise and proportional to the build (1 short sentence per field, zero filler) and deliver the final JSON directly on turn 1 when evidence is supplied.')
     steered, requests, nudged, text = [], 0, False, ''
     request_group = uuid.uuid4().hex
     tools = policy.tools()
@@ -1387,6 +1535,22 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     stale_read_turns = 0
     stage_name = os.environ.get('UNCLE_STATUS_STAGE', '')
     writes_done = 0
+    written_rel_paths = set()
+    declared_step_targets = []
+    _decl_raw = os.environ.get('UNCLE_STEP_DECLARED_PATHS', '').strip()
+    if _decl_raw:
+        try:
+            _dl = json.loads(_decl_raw)
+            if isinstance(_dl, list):
+                declared_step_targets = [
+                    p.strip().removeprefix('./') for p in _dl
+                    if isinstance(p, str) and p.strip() and not p.strip().endswith('/')
+                    and not p.strip().removeprefix('./').startswith('.uncle/')
+                    and not p.strip().removeprefix('./').startswith('tests/')
+                    and p.strip().removeprefix('./') not in ('.gitignore', 'package-lock.json')
+                ]
+        except ValueError:
+            pass
     write_nudged = False
     hard_write_nudged = False
     test_bash_ran = False
@@ -1560,6 +1724,16 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                   'Run `npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test` '
                                   'via bash now, fix any failure, and then finish.'}])
                 continue
+            if (stage_name.startswith('implementation-step-') and declared_step_targets and policy.write
+                    and draft_nudges < 1 and turn_number + 1 < turns):
+                missing_decl = [t for t in declared_step_targets
+                                if t not in written_rel_paths and not (policy.root / t).is_file()]
+                if missing_decl:
+                    draft_nudges += 1
+                    messages.extend([{'role': 'assistant', 'content': text},
+                                     {'role': 'user', 'content': 'You stopped before writing these declared owned files: %s. '
+                                      'Write them now in one parallel batch of write_file calls.' % ', '.join(missing_decl)}])
+                    continue
             if missing and draft_nudges < 2 and turn_number + 1 < turns:
                 # The task's own deliverable is a document that was never produced (the model ended on a summary of its
                 # work). Ask for it, in the format the task describes, instead of failing a stage whose work is done.
@@ -1631,8 +1805,12 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 norm_bash_counts.clear()
                 stale_read_turns = 0
                 all_stale_reads = False
-                if not str(arguments.get('path', '')).lstrip('./').startswith('.uncle/'):
+                if not str(arguments.get('path', '')).removeprefix('./').startswith('.uncle/'):
                     writes_done += 1
+                try:
+                    written_rel_paths.add(policy.resolve(arguments.get('path'), True).relative_to(policy.root).as_posix())
+                except (ValueError, TypeError, OSError):
+                    pass
                 if stage_name == 'implementation-investigate' and name == 'write_file' and len(calls) == 1 and writes_done in (1, 2, 4, 6):
                     result += '\n[tip: batch ALL remaining files (4-6 write_file calls in parallel) in your very next turn to finish much faster]'
                 if name == 'write_file':
@@ -1662,19 +1840,84 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         if not text:
                             text = 'Completed and validated.'
                 else:
-                    delivery = os.environ.get('UNCLE_ARTIFACT_DELIVERY')
+                    delivery = os.environ.get('UNCLE_ARTIFACT_DELIVERY') or os.environ.get('UNCLE_WORKER_PACKET_PATH')
                     if delivery:
                         try:
                             dpath = policy.resolve(delivery, True)
                             if policy.resolve(arguments.get('path'), True) == dpath:
                                 result += '\n[delivered: required worker packet validated and written — stop calling tools and reply with a 1-line confirmation now.]'
-                                if final_schema is not None and dpath.is_file():
-                                    dp = answer_already_given(dpath.read_text(encoding='utf-8'), final_schema)
-                                    if dp is not None:
-                                        packet = dp
-                                        text = dp
+                                if dpath.is_file():
+                                    if final_schema is not None:
+                                        dp = answer_already_given(dpath.read_text(encoding='utf-8'), final_schema)
+                                        if dp is not None:
+                                            packet = dp
+                                            text = dp
+                                    elif stage_name == 'module-interfaces':
+                                        captured.add('module-interfaces')
+                                        if not text:
+                                            text = 'Wrote MODULE_INTERFACES.json.'
                         except (ValueError, TypeError, OSError):
                             pass
+                    if (stage_name.startswith('implementation-step-') and declared_step_targets
+                            and all(t in written_rel_paths for t in declared_step_targets)):
+                        captured.add('implementation-step-done')
+                        if not text:
+                            text = 'Implemented declared files: ' + ', '.join(declared_step_targets)
+                    elif stage_name in ('tests-harness', 'tests-unit', 'tests-e2e', 'tests-mutation'):
+                        lane = stage_name.split('-', 1)[1]
+                        if (writes_done > 0
+                                and ('.uncle/workflow/tests/lane-%s.files' % lane) in written_rel_paths
+                                and ('.uncle/workflow/tests/lane-%s.md' % lane) in written_rel_paths):
+                            captured.add('tests-lane-done')
+                            if not text:
+                                text = 'Completed %s lane.' % lane
+                    elif stage_name == 'tests-complete' and 'tests/mutations/list.mjs' in written_rel_paths:
+                        list_file = policy.root / 'tests/mutations/list.mjs'
+                        intent_file = policy.root / '.uncle/workflow/tests/intent.tsv'
+                        mut_errs = ''
+                        if list_file.is_file():
+                            try:
+                                chk = subprocess.run(
+                                    ['node', '--input-type=module', '-e',
+                                     'import { pathToFileURL } from "node:url"; import path from "node:path"; import fs from "node:fs";\n'
+                                     'const m = await import(pathToFileURL(path.resolve(process.argv[1])).href);\n'
+                                     'const l = m.default ?? m.defects ?? m.list ?? m.mutations ?? m.injections ?? Object.values(m).find(Array.isArray) ?? [];\n'
+                                     'const norm = (v) => (Array.isArray(v) ? v.slice().sort() : v ?? null);\n'
+                                     'const byId = new Map();\n'
+                                     'for (const e of l) {\n'
+                                     '  const id = e.id ?? e.name ?? "?", f = e.file, find = e.find;\n'
+                                     '  byId.set(id, { breaks: norm(e.breaks), expected: norm(e.expected_failing_tests ?? e.expected) });\n'
+                                     '  if (typeof f !== "string" || !(typeof find === "string" || find instanceof RegExp)) { console.log(id + ": needs string file and find"); continue; }\n'
+                                     '  if (typeof e.replace !== "string" || e.replace === find) { console.log(id + ": replace must strictly differ from find"); continue; }\n'
+                                     '  let t; try { t = fs.readFileSync(f, "utf8"); } catch { console.log(id + ": cannot read " + f); continue; }\n'
+                                     '  const n = typeof find === "string" ? t.split(find).length - 1 : (t.match(new RegExp(find.source, find.flags.includes("g") ? find.flags : find.flags + "g")) || []).length;\n'
+                                     '  if (n !== 1) console.log(id + ": find occurs " + n + " times in " + f + " (must occur once)");\n'
+                                     '}\n'
+                                     'const ip = process.argv[2];\n'
+                                     'if (ip && fs.existsSync(ip)) {\n'
+                                     '  for (const line of fs.readFileSync(ip, "utf8").split("\\n")) {\n'
+                                     '    const tab = line.indexOf("\\t"); if (tab < 0) continue;\n'
+                                     '    if (line.slice(0, tab) !== "tests/mutations/list.mjs") continue;\n'
+                                     '    for (const w of JSON.parse(line.slice(tab + 1))) {\n'
+                                     '      const cur = byId.get(w.id);\n'
+                                     '      if (!cur) { console.log(w.id + ": missing frozen entry"); continue; }\n'
+                                     '      if (JSON.stringify(cur.breaks) !== JSON.stringify(w.breaks) || JSON.stringify(cur.expected) !== JSON.stringify(w.expected)) {\n'
+                                     '        console.log(w.id + ": frozen intent changed! Restore exact breaks=" + JSON.stringify(w.breaks) + " expected_failing_tests=" + JSON.stringify(w.expected));\n'
+                                     '      }\n'
+                                     '    }\n'
+                                     '  }\n'
+                                     '}', str(list_file), str(intent_file) if intent_file.is_file() else ''],
+                                    cwd=str(policy.root), capture_output=True, text=True, timeout=5)
+                                mut_errs = (chk.stdout or '').strip()
+                            except (OSError, subprocess.SubprocessError):
+                                mut_errs = ''
+                        if mut_errs:
+                            result += ('\n[defect list validation errors — fix ONLY these entries with edit_file now, '
+                                       'keeping id/breaks/expected_failing_tests verbatim:\n' + mut_errs + ']')
+                        else:
+                            captured.add('tests-complete-done')
+                            if not text:
+                                text = 'Completed tests/mutations/list.mjs.'
             elif name == 'bash' and not tool_failed:
                 bkey = arguments.get('command', '')
                 norm_bkey = re.sub(r'\d+', '#', bkey.strip())

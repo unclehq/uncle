@@ -345,7 +345,7 @@ def config_stage(stage, values):
         return 'project-plan'
     if stage == 'preflight-investigate':
         return 'preflight'
-    if stage == 'implementation-investigate':
+    if stage in ('implementation-investigate', 'module-interfaces'):
         return 'implementation'
     if stage == 'repair-investigate':
         return 'repair'
@@ -1151,6 +1151,30 @@ def _http_setup(side, values, prompt, root, allow_shell, schema_kind, protected=
     if schema_kind:
         request += ('\nYour final message must be exactly one JSON object matching the required schema; the server '
                     'enforces it. Do not return Markdown.')
+    req_bytes = 0
+    for _rp in (Path(root) / '.uncle/docs/REQUIREMENTS.md', Path(root) / 'REQUIREMENTS.md'):
+        try:
+            if _rp.is_file():
+                req_bytes = _rp.stat().st_size
+                break
+        except OSError:
+            pass
+    if req_bytes < 4000:
+        _scale = max(1.0, req_bytes / 1200.0)
+        _checks = max(4, min(12, int(round(4 * _scale))))
+        _draft_tok = max(500, min(2000, int(round(500 * _scale))))
+        _audit_tok = max(320, min(1500, int(round(320 * _scale))))
+        if stage_name.startswith('manual-checklist-review-worker-draft-'):
+            request += (f'\nScale checklist depth to the brief size: emit ~{_checks} crisp, high-signal checks '
+                        f'(~{_draft_tok} tokens total, 1 short phrase per field, zero filler). Match exact '
+                        f'expected intermediate and final states from the approved plan.')
+        elif stage_name.startswith('test-review-worker-') and stage_name.endswith('-investigate'):
+            request += (f'\nRead only the relevant test/source files in AT MOST 1 parallel batch of read_file calls '
+                        f'(no bash), then immediately output a concise findings note (~{_audit_tok} tokens total, '
+                        f'terse bullets, zero filler).')
+        elif stage_name.startswith('final-audit-review-worker-'):
+            request += (f'\nKeep findings concise and proportional to the build (~{_audit_tok} tokens total, '
+                        f'1 terse sentence per field, zero filler).')
     # A reviewer's one authoritative output is its document: writable only at the delivery path.
     policy = Policy(root, write=side == 'agent' or bool(delivery), shell=side == 'agent' and allow_shell,
                     writable=([delivery] if delivery else []) if side == 'reviewer' else None,

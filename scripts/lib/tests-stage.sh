@@ -137,6 +137,30 @@ tests_run_lane() {
         tests_lane_brief "$lane"
         printf '\nOther lanes in this run: %s\n' "${others:-none}"
         printf 'Your lane name for the two output files is `%s`.\n' "$lane"
+        if [[ -s .uncle/docs/UPDATED_PROJECT_PLAN.md ]]; then
+            printf '\n## Embedded `.uncle/docs/UPDATED_PROJECT_PLAN.md` (already supplied — no need to read_file)\n\n'
+            cat .uncle/docs/UPDATED_PROJECT_PLAN.md
+        elif [[ -s .uncle/docs/PROJECT_PLAN.md ]]; then
+            printf '\n## Embedded `.uncle/docs/PROJECT_PLAN.md` (already supplied — no need to read_file)\n\n'
+            cat .uncle/docs/PROJECT_PLAN.md
+        fi
+        if [[ -s "$STATE_DIR/documents/MODULE_INTERFACES.json" ]]; then
+            printf '\n## Embedded `MODULE_INTERFACES.json` (already supplied — no need to read_file)\n\n```json\n'
+            cat "$STATE_DIR/documents/MODULE_INTERFACES.json"
+            printf '\n```\n'
+        fi
+        if [[ "$lane" != harness && -s "$dir/lane-harness.md" ]]; then
+            printf '\n## Embedded `.uncle/workflow/tests/lane-harness.md` (already supplied — no need to read_file)\n\n'
+            cat "$dir/lane-harness.md"
+            if [[ -s "$dir/lane-harness.files" ]]; then
+                while IFS= read -r hf; do
+                    [[ -n "$hf" && -f "$hf" ]] || continue
+                    printf '\n### Embedded harness file `%s`\n\n```\n' "$hf"
+                    cat "$hf"
+                    printf '\n```\n'
+                done < "$dir/lane-harness.files"
+            fi
+        fi
     } > "$prompt"
     rm -f "$dir/lane-$lane.files" "$dir/lane-$lane.md"
     local rc=0
@@ -431,7 +455,7 @@ tests_join() {
         if tests_authoring_running; then
             local started="$SECONDS"
             echo "Tests: implementation finished; waiting for the test authors..."
-            while tests_authoring_running; do tests_complete_early_start; sleep 1; done
+            while tests_authoring_running; do tests_complete_early_start; sleep 0.2; done
             echo "Tests: authors finished after a further $((SECONDS - started))s."
         fi
         if [[ "$(cat "$dir/authoring.status" 2> /dev/null || echo missing)" != 0 ]]; then
@@ -550,7 +574,7 @@ tests_complete_mutable() {
     if tests_completion_running; then
         local started="$SECONDS"
         echo "Tests: waiting for the defect list to be completed..."
-        while tests_completion_running; do sleep 1; done
+        while tests_completion_running; do sleep 0.2; done
         echo "Tests: the defect list was ready after a further $((SECONDS - started))s."
     fi
     if [[ -e "$dir/complete.status" ]]; then

@@ -168,15 +168,15 @@ uncle_config_stage() {
         # writes the canonical artifact), so only the first needs a mapping
         # here.
         test-review-investigate) printf 'test-review' ;;
-        updated-plan-investigate) printf 'updated-plan' ;;
+        updated-plan-investigate|plan-check-repair-updated-plan) printf 'updated-plan' ;;
         adversarial-review-investigate) printf 'adversarial-review' ;;
         manual-checklist-investigate) printf 'manual-checklist' ;;
         final-audit-investigate) printf 'final-audit' ;;
-        project-plan-investigate|project-plan-section-*|project-plan-stage-duties) printf 'project-plan' ;;
+        project-plan-investigate|project-plan-section-*|project-plan-stage-duties|plan-check-repair-project-plan) printf 'project-plan' ;;
         change-plan-stage-duties) printf 'change-plan' ;;
         requirements|requirements-investigate) uncle_requirements_config_stage ;;
         preflight-investigate) printf 'preflight' ;;
-        implementation-investigate) printf 'implementation' ;;
+        implementation-investigate|module-interfaces) printf 'implementation' ;;
         repair-investigate) printf 'repair' ;;
         # A driver-owned worker inherits the parent stage's runner, model,
         # effort, billing, and network policy for every supported runner.

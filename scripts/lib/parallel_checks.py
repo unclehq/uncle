@@ -95,6 +95,8 @@ def execution_command(command):
     unchanged. Set WORKFLOW_GREEN_E2E_MAX_FAILURES=0 to retain Playwright's
     normal unlimited behavior, or another number to change the budget.
     """
+    if re.fullmatch(r'npm\s+install', command.strip()):
+        return 'npm install --prefer-offline --no-audit --no-fund --loglevel=error'
     script = npm_script(command)
     # Forward only to a single known Playwright invocation. Arbitrary scripts,
     # pipelines and other runners must never receive Playwright-specific flags.

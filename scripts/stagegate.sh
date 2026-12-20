@@ -6483,6 +6483,12 @@ while true; do
             # publish first. See run_test_review_investigate: it never opens
             # a result file, so nothing it produces is invalidated by
             # verification still being in flight.
+            # When Wave build check already proved the app compiles cleanly,
+            # also start the draft checklist rows beside verification and
+            # test-review-investigate (app fingerprint guards against repair).
+            if declare -F early_checklist_beside_review_start > /dev/null; then
+                early_checklist_beside_review_start --after-wave-build
+            fi
             run_test_review_investigate
             if [[ "$DIFF_GATE" == "1" ]]; then
                 verify_implementation_review

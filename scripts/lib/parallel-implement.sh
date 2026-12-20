@@ -36,11 +36,20 @@ parallel_implement_enabled() {
 # numbers. Prints nothing (and fails) when parallel implementation is off, the
 # plan declares no ownership, or every group holds a single step -- in all of
 # which the caller should run steps one at a time exactly as before.
+parallel_tests_separate_flag() {
+    if declare -F tests_enabled > /dev/null && tests_enabled; then
+        printf 1
+    else
+        printf 0
+    fi
+}
+
 parallel_groups() {
-    local plan="$1" lib="$2" out
+    local plan="$1" lib="$2" out sep
     parallel_implement_enabled || return 1
     [[ -s "$plan" ]] || return 1
-    out="$(UNCLE_LIB="$lib" python3 -B "$lib/step_groups.py" "$plan" "$PWD" 2>/dev/null)" || return 1
+    sep="$(parallel_tests_separate_flag)"
+    out="$(UNCLE_LIB="$lib" UNCLE_TESTS_SEPARATE="$sep" python3 -B "$lib/step_groups.py" "$plan" "$PWD" 2>/dev/null)" || return 1
     # Steps that only run the test suites are not implementation work (the driver runs those commands itself afterwards);
     # drop them from the groups so a model session is not spent running the whole regression block.
     local skip=""
@@ -71,9 +80,10 @@ for g in groups:
 # parallel_merge_map <plan> <lib-dir> <group> -- JSON {"primary": [absorbed...]} naming the application steps of one group that a
 # single worker writes (WORKFLOW_IMPLEMENT_MERGE_APP=1; see step_groups.py). `{}` when off, when nothing merges, or on any failure.
 parallel_merge_map() {
-    local plan="$1" lib="$2" group="$3" out
+    local plan="$1" lib="$2" group="$3" out sep
+    sep="$(parallel_tests_separate_flag)"
     # shellcheck disable=SC2086
-    out="$(python3 -B "$lib/step_groups.py" merge-map "$plan" $group 2>/dev/null)" || out=""
+    out="$(UNCLE_TESTS_SEPARATE="$sep" python3 -B "$lib/step_groups.py" merge-map "$plan" $group 2>/dev/null)" || out=""
     [[ "$out" == \{*\} ]] && printf '%s' "$out" || printf '{}'
 }
 
@@ -211,8 +221,9 @@ parallel_group_wave() {
 # parallel_module_steps <plan> <group steps...> — the steps of a group that are vertical modules (they own source and their own
 # tests), space-padded for a `*" $step "*` match. Empty padding when none, or when waves are off.
 parallel_module_steps() {
-    local plan="$1"; shift
-    printf ' %s ' "$(paste -d' ' <(printf '%s\n' "$@") <(python3 -B "$ROOT/scripts/lib/step_groups.py" module-step "$plan" "$@" 2>/dev/null) \
+    local plan="$1" sep; shift
+    sep="$(parallel_tests_separate_flag)"
+    printf ' %s ' "$(paste -d' ' <(printf '%s\n' "$@") <(UNCLE_TESTS_SEPARATE="$sep" python3 -B "$ROOT/scripts/lib/step_groups.py" module-step "$plan" "$@" 2>/dev/null) \
         | awk '$2 == 1 { printf "%s ", $1 }')" | tr -s ' '
 }
 
@@ -322,10 +333,11 @@ early_checklist_execute() {
     local limit="${WORKFLOW_EARLY_CHECKLIST_DRAFT_WAIT:-60}"
     mkdir -p "$dir"
     for name in checklist workers manifest reused reduced failed workers.rerun workers.merged; do : > "$dir/$name.json"; done
-    while (( waited < limit )); do
+    local started=$SECONDS
+    while (( SECONDS - started < limit )); do
         fingerprint="$(manual_checklist_draft_fingerprint 2> /dev/null)" || return 0
         [[ -s "$draft" && "$(cat "$STATE_DIR/manual-checklist-draft.done" 2> /dev/null)" == "$fingerprint" ]] && break
-        sleep 2; waited=$((waited + 2))
+        sleep 0.2
     done
     if [[ ! -s "$draft" || "$(cat "$STATE_DIR/manual-checklist-draft.done" 2> /dev/null)" != "$fingerprint" ]]; then
         echo "Early checklist: no finished draft within $limit seconds; the real stage runs every row."
@@ -407,8 +419,9 @@ PY
 early_checklist_finish() {
     local plan_doc="$1" prompt_builder_fn="$2" dir="$STATE_DIR/early-checklist" waited=0 failing
     local limit="${WORKFLOW_EARLY_CHECKLIST_SECONDS:-240}"
-    [[ -n "$EARLY_CHECKLIST_PID" ]] || return 0
-    while kill -0 "$EARLY_CHECKLIST_PID" 2> /dev/null && (( waited < limit )); do sleep 1; waited=$((waited + 1)); done
+    [[ -n "$EARLY_CHECKLIST_PID" && ! -e "$dir/beside-review-started" ]] || return 0
+    local started=$SECONDS
+    while kill -0 "$EARLY_CHECKLIST_PID" 2> /dev/null && (( SECONDS - started < limit )); do sleep 0.2; done
     if kill -0 "$EARLY_CHECKLIST_PID" 2> /dev/null; then
         echo "Early checklist: still running after $limit seconds; stopping it, the real stage runs every row."
         python3 -B "$ROOT/scripts/lib/writer_deadline.py" stop "$EARLY_CHECKLIST_PID" > /dev/null 2>&1 || true
@@ -436,14 +449,23 @@ early_checklist_finish() {
 # application after this point makes the results unreusable, never wrongly reusable. Once per run; only after a clean verification
 # (a mutation runner that fails is not counted), so a build already known to fail does not spend a checklist.
 early_checklist_beside_review_start() {
-    local dir="$STATE_DIR/early-checklist"
+    local dir="$STATE_DIR/early-checklist" mode="${1:-}"
     [[ "${WORKFLOW_CHECKLIST_BESIDE_REVIEW:-1}" == 1 ]] || return 0
     [[ -z "$EARLY_CHECKLIST_PID" && ! -e "$dir/beside-review-started" ]] || return 0
     declare -F run_parallel_checklist_workers > /dev/null && declare -F manual_checklist_draft_fingerprint > /dev/null || return 0
-    [[ -s "$STATE_DIR/green-check.current.tsv" ]] || return 0
-    if awk -F'\t' '$1 != 0 && tolower($2) !~ /mutat|defect|inject/ { bad = 1 } END { exit !bad }' "$STATE_DIR/green-check.current.tsv"; then
-        echo "Checklist beside the test review: verification has a failing command, so the rows wait for the real stage."
-        return 0
+    if [[ "$mode" == "--after-wave-build" ]]; then
+        # Safe to overlap with background green-check + test-review-investigate when
+        # Wave build check already proved this exact tree builds cleanly. The app
+        # fingerprint taken below guarantees any later repair invalidates reuse.
+        [[ -s "$STATE_DIR/wave-build.json" ]] || return 0
+        python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("ok") is True else 1)' \
+            "$STATE_DIR/wave-build.json" 2>/dev/null || return 0
+    else
+        [[ -s "$STATE_DIR/green-check.current.tsv" ]] || return 0
+        if awk -F'\t' '$1 != 0 && tolower($2) !~ /mutat|defect|inject/ { bad = 1 } END { exit !bad }' "$STATE_DIR/green-check.current.tsv"; then
+            echo "Checklist beside the test review: verification has a failing command, so the rows wait for the real stage."
+            return 0
+        fi
     fi
     mkdir -p "$dir"
     python3 -B "$ROOT/scripts/lib/tree_fingerprint.py" --app "$PWD" > "$dir/start.fingerprint" 2> /dev/null || { : > "$dir/start.fingerprint"; return 0; }
@@ -475,8 +497,9 @@ early_checklist_changed_start() {
 early_checklist_beside_review_finish() {
     local dir="$STATE_DIR/early-checklist" waited=0 limit="${WORKFLOW_EARLY_CHECKLIST_SECONDS:-240}"
     [[ -n "$EARLY_CHECKLIST_PID" ]] || return 0
+    local started=$SECONDS
     while { kill -0 "$EARLY_CHECKLIST_PID" 2> /dev/null || { [[ -n "$EARLY_CHECKLIST_CHANGED_PID" ]] && kill -0 "$EARLY_CHECKLIST_CHANGED_PID" 2> /dev/null; }; } \
-            && (( waited < limit )); do sleep 1; waited=$((waited + 1)); done
+            && (( SECONDS - started < limit )); do sleep 0.2; done
     if kill -0 "$EARLY_CHECKLIST_PID" 2> /dev/null || { [[ -n "$EARLY_CHECKLIST_CHANGED_PID" ]] && kill -0 "$EARLY_CHECKLIST_CHANGED_PID" 2> /dev/null; }; then
         echo "Checklist beside the test review: still running after $limit seconds; stopping it, the real stage runs every row."
         python3 -B "$ROOT/scripts/lib/writer_deadline.py" stop "$EARLY_CHECKLIST_PID" > /dev/null 2>&1 || true
@@ -516,7 +539,7 @@ parallel_install_dependencies() {
         return 0
     fi
     local started=$SECONDS
-    if npm install --no-audit --no-fund --loglevel=error > "$LOG_DIR/wave-install.log" 2>&1; then
+    if npm install --prefer-offline --no-audit --no-fund --loglevel=error > "$LOG_DIR/wave-install.log" 2>&1; then
         echo "Dependencies installed before the next wave ($((SECONDS - started))s)."
     else
         echo "Dependency install before the next wave failed; its workers cannot run their tests. See $LOG_DIR/wave-install.log." >&2
@@ -598,6 +621,17 @@ parallel_implement_run_groups() {
     # when a worker's sandbox cwd differed from the driver's.
     export PARALLEL_PROMPT_DIR="$STATE_DIR/parallel/prompts"
 
+    # Run the wave build gate only after the final wave that writes application source:
+    # an earlier source wave (e.g. a scaffold step that owns src/main.jsx before a later
+    # wave writes src/App.jsx) cannot link yet, so building it wastes a doomed fix pass.
+    local last_source_group="" _g=""
+    while IFS= read -r _g; do
+        [[ -n "$_g" ]] || continue
+        if parallel_group_writes_source "$plan_doc" $_g; then
+            last_source_group="$_g"
+        fi
+    done <<< "$groups"
+
     while IFS= read -r group; do
         [[ -n "$group" ]] || continue
         if [[ -n "$skip_group_fn" ]] && "$skip_group_fn" "$group"; then
@@ -635,6 +669,13 @@ parallel_implement_run_groups() {
             [[ "$module_steps" != *" $step "* ]] || step_module=1
             UNCLE_ABSORBED_STEPS="$absorbed_for" UNCLE_STEP_WAVE="$group_wave" UNCLE_STEP_MODULE="$step_module" \
                 "$prompt_builder_fn" "$step" "$group" "$prompt" "$module_interfaces_section" || return 1
+            if [[ -s "$plan_doc" ]] && (( $(wc -c < "$plan_doc") < 12000 )); then
+                {
+                    printf '\n## Embedded approved plan `%s` (already supplied — no need to read_file or grep it)\n\n' "$plan_doc"
+                    cat "$plan_doc"
+                    printf '\n'
+                } >> "$prompt"
+            fi
             if [[ "$step_module" == 1 && "$group_wave" -lt 1 ]]; then
                 cat >> "$prompt" <<MODULE_CONTRACT
 
@@ -746,7 +787,43 @@ PY
             }
         done
         echo "Implementation fan-out group $group merged."
-        parallel_wave_build_gate "$plan_doc" "$prompt_builder_fn" $group
+        if [[ "$group" == "$last_source_group" ]]; then
+            # Start defect-list completion as soon as both source files AND lane-mutation
+            # are ready, polling briefly in the background during npm install + Wave build
+            # check so tests-complete overlaps them (~3-4s saved). If Wave build check later
+            # edits source via parallel_fix_pass, clear its status so tests_complete_mutable
+            # reruns cleanly against the fixed source.
+            local _tc_watch_pid=""
+            if declare -F tests_complete_early_start > /dev/null; then
+                tests_complete_early_start
+                if [[ ! -e "${STATE_DIR:-.uncle/workflow}/tests/complete.pid" && ! -e "${STATE_DIR:-.uncle/workflow}/tests/complete.status" ]]; then
+                    ( for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+                        [[ -e "${STATE_DIR:-.uncle/workflow}/tests/complete.pid" || -e "${STATE_DIR:-.uncle/workflow}/tests/complete.status" ]] && break
+                        tests_complete_early_start 2>/dev/null || true
+                        sleep 0.2
+                    done ) &
+                    _tc_watch_pid=$!
+                fi
+            fi
+            parallel_wave_build_gate "$plan_doc" "$prompt_builder_fn" $group
+            if [[ -n "$_tc_watch_pid" ]]; then
+                kill "$_tc_watch_pid" 2>/dev/null || true
+                wait "$_tc_watch_pid" 2>/dev/null || true
+            fi
+            if [[ "${WAVE_BUILD_STATE:-none}" == failed ]]; then
+                rm -f "${STATE_DIR:-.uncle/workflow}/tests/complete.status" "${STATE_DIR:-.uncle/workflow}/tests/complete.pid"
+            else
+                if declare -F tests_complete_early_start > /dev/null; then
+                    tests_complete_early_start
+                fi
+                # Start the draft checklist rows right after Wave build check passes so
+                # they overlap with tests-complete, green-check, and TEST_REVIEW (~7s saved).
+                # App fingerprint taken inside guarantees any later repair invalidates reuse.
+                if [[ "${WAVE_BUILD_STATE:-none}" == ok ]] && declare -F early_checklist_beside_review_start > /dev/null; then
+                    early_checklist_beside_review_start --after-wave-build
+                fi
+            fi
+        fi
         early_checklist_start "$plan_doc" $group
         [[ -z "$post_group_fn" ]] || "$post_group_fn" "$group"
     done <<< "$groups"

@@ -678,7 +678,8 @@ def _compatible_output_post(values, body, timeout, url=None):
             # A/B probe, without changing effort or schema during that probe.
             if error.code != 400 or _names_option(detail, dict.fromkeys((
                     'reasoning_effort', 'reasoning_content', 'reasoning', 'response_format', 'json_schema',
-                    'structured_outputs', 'guided_json', 'tools', 'tool_choice', 'format', 'stream', 'stream_options'))):
+                    'structured_outputs', 'guided_json', 'tools', 'tool_choice', 'format', 'stream', 'stream_options',
+                    'context_length_exceeded', 'context capacity', 'max_tokens'))):
                 raise
             try:
                 result = post_body(clean)
@@ -726,7 +727,8 @@ def streaming_post(url, key, body, timeout, features, send=None):
         named = _names_option(detail, {'stream': None, 'stream_options': None, 'include_usage': None})
         if not named and (original.code != 400 or _names_option(detail, dict.fromkeys((
                 'response_format', 'json_schema', 'structured_outputs', 'guided_json', 'reasoning_effort',
-                'reasoning_content', 'reasoning', 'tools', 'tool_choice', 'format')))):
+                'reasoning_content', 'reasoning', 'tools', 'tool_choice', 'format',
+                'context_length_exceeded', 'context capacity', 'max_tokens')))):
             raise
         if 'stream_options' in candidate:
             candidate.pop('stream_options')
@@ -842,7 +844,8 @@ def _compatible_post(values, body, send):
                 features[required] = True
                 continue
             if ('reasoning_effort' not in detail and any(field in detail for field in
-                    ('response_format', 'json_schema', 'structured_outputs', 'guided_json', 'tools'))):
+                    ('response_format', 'json_schema', 'structured_outputs', 'guided_json', 'tools',
+                     'context_length_exceeded', 'context capacity', 'max_tokens'))):
                 raise
             if 'reasoning_effort' not in request:
                 raise

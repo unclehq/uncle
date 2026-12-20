@@ -122,7 +122,7 @@ class Budget:
         expected = samples[math.ceil(len(samples) * .9) - 1] if samples else self.DEFAULTS[self.kind]
         floor = 512 if self.kind == 'document' else 128
         self.expected = min(cap, positive_option('budget-max-tokens', 16384), max(floor, expected))
-        self.threshold = min(cap, positive_option('budget-max-tokens', 16384), self.expected * 2)
+        self.threshold = min(cap, positive_option('budget-max-tokens', 16384), max(4096, self.expected * 2))
 
     def intervene(self, reason):
         if self.soft:

@@ -1379,6 +1379,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     failed_call_counts = {}
     failed_bash_res = {}
     seen_reads = {}
+    norm_bash_counts = {}
     seen_bash = {}
     seen_edits = {}
     seen_writes = {}
@@ -1395,8 +1396,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate', 'requirements-investigate')
-                           or stage_name.startswith('execute-checklist-worker-')) else 5
+        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate', 'requirements-investigate', 'project-plan-stage-duties')
+                           or stage_name.startswith(('execute-checklist-worker-', 'implementation-step-', 'tests-'))) else (
+                           2 if stage_name.startswith('preflight-worker-') else 5)
         if (not write_nudged and policy.write
                 and ((writes_done == 0 and (seen_reads or seen_bash)) or stage_name == 'project-plan-investigate')
                 and not policy.drafts and not policy.draft_errors and turn_number >= nudge_turn and turns >= 6):
@@ -1415,6 +1417,24 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'config, and test file. Write sections 1-15 and `## Verification commands` ONCE and stop '
                                  '(never restart at `## 1.`, include `npm install --no-audit --no-fund --prefer-offline && npm run build && npx vitest run && npx playwright test --reporter=line`, '
                                  'NEVER include `npx playwright install`, and do NOT plan `.sh`/shell scripts like `scripts/inject-defects.sh` for a small web app).'})
+            elif stage_name == 'project-plan-stage-duties':
+                messages.append({'role': 'user', 'content': 'Stop running shell commands or inspecting workflow internals. '
+                                 'Do NOT write application source files, tests, or run `npm install`/`vitest`/`playwright` in this planning stage. '
+                                 'Immediately complete only the stage-duties check (write `.gitignore` if needed) and deliver your concise final response now.'})
+            elif stage_name.startswith('preflight-worker-'):
+                messages.append({'role': 'user', 'content': 'Stop exploring or copying the repository to `/tmp` or running full test suites. '
+                                 'You already have enough facts to answer your preflight lens — immediately write your concise JSON worker packet '
+                                 'to the exact delivery path (or return the JSON final answer) and stop.'})
+            elif stage_name.startswith('implementation-step-'):
+                messages.append({'role': 'user', 'content': 'Stop exploring or writing `/tmp` probe scripts. '
+                                 'Immediately create/update ONLY the files owned by this step in ONE parallel batch of `write_file` calls, '
+                                 'run at most ONE quick targeted unit check if a test file is in your scope (never `npx playwright test` unless this step owns e2e), '
+                                 'write your brief handoff notes fragment if requested, and give your final 1-sentence confirmation.'})
+            elif stage_name.startswith('tests-'):
+                messages.append({'role': 'user', 'content': 'Stop exploring, grepping logs, or polling other test lanes. '
+                                 'Immediately write ONLY your lane\'s concise test files (5-8 focused tests per file, under 80 lines each, '
+                                 'using `.jsx` for any file containing JSX) AND your required lane handoff files (`.uncle/workflow/tests/lane-*.files` / `lane-*.md`) '
+                                 'in ONE parallel batch of `write_file` calls, run at most ONE quick syntax/vitest check, and give your brief final confirmation.'})
             elif stage_name.startswith('execute-checklist-worker-'):
                 messages.append({'role': 'user', 'content': 'Stop inspecting source files, package.json, curl, or .uncle/workflow/. '
                                  'You already have the driver-supplied URL and your assigned checks — immediately run ONE single '
@@ -1424,7 +1444,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'that inspects the DOM once AND executes ALL assigned checks in that same browser session, printing compact JSON '
                                  '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check; if a required element is missing from the DOM, record FAIL immediately instead of retrying). '
                                  'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
-            else:
+            elif stage_name == 'implementation-investigate':
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view` / `mkdir -p` / `find` / `npx playwright --version` (`write_file` creates parent directories automatically). '
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
                                  'in 2 parallel batches of 5-6 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files and features in the plan '
@@ -1600,6 +1620,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             tool_failed = result.startswith('error:') or (
                 name == 'bash' and not result.rstrip().endswith('exit status 0]')
             )
+            is_dup_action = False
             args_json = json.dumps(arguments, sort_keys=True)
             args_hash = hashlib.sha256(args_json.encode()).hexdigest()
             res_hash = hashlib.sha256(result.encode()).hexdigest()
@@ -1607,6 +1628,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 early_stops = 0
                 seen_reads.clear()
                 seen_bash.clear()
+                norm_bash_counts.clear()
                 stale_read_turns = 0
                 all_stale_reads = False
                 if not str(arguments.get('path', '')).lstrip('./').startswith('.uncle/'):
@@ -1619,6 +1641,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     seen_writes[wkey] = seen_writes.get(wkey, 0) + 1
                     write_counts[wpath] = write_counts.get(wpath, 0) + 1
                     if seen_writes[wkey] >= 2:
+                        is_dup_action = True
                         result = 'error: already wrote this exact identical content to %s — do NOT call write_file on %s again. Move on immediately to the next unwritten file or run the build and test command now.' % (wpath, wpath)
                         dup_action_msg = ('STOP rewriting %s — it is already saved on disk with that exact content. '
                                           'Proceed immediately to the remaining unwritten files (tests or launch.json) or run the build & test bash command now.' % wpath)
@@ -1654,12 +1677,20 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                             pass
             elif name == 'bash' and not tool_failed:
                 bkey = arguments.get('command', '')
+                norm_bkey = re.sub(r'\d+', '#', bkey.strip())
+                norm_bash_counts[norm_bkey] = norm_bash_counts.get(norm_bkey, 0) + 1
                 if any(tok in bkey for tok in ('vitest', 'playwright', 'npm test', 'npm run build')):
                     test_bash_ran = True
                 if seen_bash.get(bkey) == res_hash:
+                    is_dup_action = True
                     result = '[already ran this exact command with identical output; do not repeat it — proceed to the next remaining file or run build & tests now.]'
                     dup_action_msg = ('STOP repeating that identical bash command — it already succeeded. '
                                       'Move on immediately to the remaining files or run the build & test command now.')
+                elif norm_bash_counts[norm_bkey] >= 3:
+                    is_dup_action = True
+                    result = '[already ran this same bash probe pattern %d times without editing any project files — STOP running probes and immediately write/edit the required files or return your final response.]' % norm_bash_counts[norm_bkey]
+                    dup_action_msg = ('STOP running repeated bash probe commands (%d times with no project edits). '
+                                      'Immediately write/edit the required project files or finish now.' % norm_bash_counts[norm_bkey])
                 else:
                     seen_bash[bkey] = res_hash
                     seen_reads.clear()
@@ -1709,16 +1740,20 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                             '`node --input-type=module -e "import { chromium } from \'playwright\'; ..."` or `NODE_PATH="$PWD/node_modules" node /tmp/probe.cjs`, '
                             'NOT bare `import` from `/tmp/*.mjs`). Do NOT retry the same failing script under a new filename.'
                         )
-            if name in ('read_file', 'list_dir', 'grep') or tool_failed:
-                observations.append([name, args_hash if len(args_json) > 2048 else arguments, res_hash])
-                if not tool_failed and name in ('read_file', 'list_dir', 'grep'):
+            if name in ('read_file', 'list_dir', 'grep') or tool_failed or is_dup_action:
+                if is_dup_action:
+                    obs_key = re.sub(r'\d+', '#', str(arguments.get('command', arguments.get('path', ''))).strip())
+                    observations.append(['dup', name, obs_key])
+                else:
+                    observations.append([name, args_hash if len(args_json) > 2048 else arguments, res_hash])
+                if not tool_failed and not is_dup_action and name in ('read_file', 'list_dir', 'grep'):
                     rkey = (name, args_json)
                     if seen_reads.get(rkey) == res_hash:
                         result = '[already read above; unchanged — do not re-read, proceed to write/edit the required files or finish now.]'
                     else:
                         seen_reads[rkey] = res_hash
                         all_stale_reads = False
-                elif not tool_failed:
+                elif not tool_failed and not is_dup_action:
                     all_stale_reads = False
             else:
                 observations.append(['progress', uuid.uuid4().hex])
@@ -1749,13 +1784,15 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 messages.append({'role': 'user', 'content': 'You are re-reading files already in context with no changes. '
                                  'Stop reading and immediately write/edit the required files or give your final response.'})
             elif stale_read_turns >= 3:
-                learned.intervene('repeated_tools_without_progress')
+                if not (learned.soft and writes_done > 0):
+                    learned.intervene('repeated_tools_without_progress')
                 exhausted = True
                 break
         else:
             stale_read_turns = 0
         if learned.repeated(observations):
-            learned.intervene('repeated_tools_without_progress')
+            if not (learned.soft and writes_done > 0):
+                learned.intervene('repeated_tools_without_progress')
             exhausted = True
             break
     else:

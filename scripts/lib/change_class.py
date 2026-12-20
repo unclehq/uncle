@@ -83,6 +83,11 @@ RISK = re.compile(
 # Everything else still counts, including optional features: an optional payment flow is still a payment flow.
 EXCLUDED_CLAUSE = re.compile(r'(?i)\b(not required|out of scope|not in scope|non-?goals?|excluded from)\b')
 UI_KEY_NEAR_DELETE = re.compile(r'(?i)\b(backspace|keys?|button|buttons|keystroke|characters?|digits?|clear entry|cursor)\b')
+# Uncle's own planning/requirements prompts state "No commits, hooks, network, or signing" as a workflow rule.
+# Models occasionally echo that constraint into REQUIREMENTS_INTERPRETATION.md, which would otherwise trip the
+# non-waivable `signing`/`gpg` risk hit on an ordinary app. Real signing/GPG requirements (positive statements) still match.
+WORKFLOW_NO_SIGNING = re.compile(
+    r'(?i)(?:\b(?:no|without|do not|never|avoid)\b[^.\n;|]{0,60}\b(?:git\s+)?(?:signing|gpg)\b|\bworkflow rule\b)')
 SENTENCE_BREAK = re.compile(r'[.\n;|]')
 
 
@@ -98,6 +103,8 @@ def risk_hits_in(text):
             continue
         word = match.group(1).lower()
         if word.startswith('delet') and UI_KEY_NEAR_DELETE.search(text[max(0, start - 30):end + 30]):
+            continue
+        if word in ('signing', 'gpg') and WORKFLOW_NO_SIGNING.search(clause):
             continue
         found.add(word)
     return found

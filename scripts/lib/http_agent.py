@@ -569,7 +569,14 @@ def run_tool(policy, name, arguments):
                 text = policy.drafts[path] if path in policy.drafts else path.read_text(encoding='utf-8')
                 count = text.count(old)
                 if not old or count == 0:
-                    return 'error: old_string was not found'
+                    nlines = text.count('\n') + (1 if text else 0)
+                    rel_edit = path.relative_to(policy.root).as_posix()
+                    if nlines <= 120:
+                        return ('error: old_string was not found in %s (%d lines). '
+                                'Use write_file to rewrite this short file cleanly in one call instead of retrying edit_file.'
+                                % (rel_edit, nlines))
+                    return ('error: old_string was not found in %s (%d lines). '
+                            'Call read_file once to get exact lines before retrying edit_file.' % (rel_edit, nlines))
                 if count > 1 and not arguments.get('replace_all'):
                     return 'error: old_string matches %d places; add context or set replace_all' % count
                 content = text.replace(old, new) if arguments.get('replace_all') else text.replace(old, new, 1)
@@ -1468,7 +1475,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         _e_cap = f' (~{_e_cnt} crisp browser tests, ~{_tok(800, 2200)} tokens total)' if _small_brief else ''
         messages[0]['content'] += (' The plan, MODULE_INTERFACES, and harness files are ALREADY EMBEDDED in this prompt — do NOT call `read_file`, `grep`, `glob`, or `bash`! '
                                    'On turn 1, place your Playwright spec directly under `tests/` (matching the plan, e.g. `tests/app.spec.js`, NOT in an unexpected subdirectory) importing sibling helpers as `./helpers.js` / `./playwright-helpers.js` (NEVER `../helpers.js` from `tests/`!). '
-                                   'Verify theme styling via computed styles (`backgroundImage`, `backgroundColor`, `fontFamily`) — include `backgroundImage` when checking palette colors (since accent colors may live in gradients rather than only solid `backgroundColor`), and do not assume CSS custom property names unless explicitly declared in MODULE_INTERFACES. '
+                                   'Verify theme styling via computed styles (`backgroundImage`, `backgroundColor`, `fontFamily`) — include `backgroundImage` when checking palette colors (since accent colors may live in gradients rather than only solid `backgroundColor`), verify any hex-to-RGB decimal conversions accurately, and do not assume CSS custom property names unless explicitly declared in MODULE_INTERFACES. '
                                    f'Write concise end-to-end specs{_e_cap} AND `.uncle/workflow/tests/lane-e2e.files`/`lane-e2e.md` in ONE parallel `write_file` batch, then stop.')
         if _small_brief:
             messages[-1]['content'] += f'\n\n[Execution rule: write ~{_e_cnt} crisp browser tests + lane-e2e.files/md in ONE parallel batch on turn 1 (~{_tok(800, 2200)} tokens total, no read_file/bash).]'
@@ -1482,13 +1489,13 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             messages[-1]['content'] += f'\n\n[Execution rule: write ~{_u_cnt} crisp tests + lane-*.files/md in ONE parallel batch on turn 1 (~{_tok(900, 2600)} tokens total, no read_file/bash).]'
     elif stage_name_0 in ('repair', 'repair-investigate'):
         messages[0]['content'] += (' Keep context lean and fix fast — write ZERO analysis prose or step-by-step tracing before tool calls! '
-                                   'On turn 1 use `read_file` (NOT `bash`) to read ONLY the failing source file(s) and failing test file(s) named in the repair brief/TEST_REVIEW; '
-                                   'on turn 2 immediately emit `edit_file` tool calls with NO preamble commentary to fix the broken source file(s) (NEVER edit via `bash` and NEVER claim a file is fixed without calling `edit_file`/`write_file`); '
-                                   'on turn 3 run ONLY the failing test command(s) once with concise output (e.g. `npx vitest run` / `npx playwright test --reporter=line`); '
-                                   'once green, write `.uncle/workflow/repair-notes-investigation.md` concisely and stop.')
-        messages[-1]['content'] += ('\n\n[Repair execution rule: ZERO prose/tracing before tool calls! Turn 1 `read_file` failing source + test files; '
-                                    'Turn 2 immediately call `edit_file` with no preamble; Turn 3 run failing tests once; '
-                                    'Turn 4 write `.uncle/workflow/repair-notes-investigation.md`. Do NOT spin in `bash` without calling `edit_file`!]')
+                                   'On turn 1 batch `read_file` (NOT `bash`) on ONLY the failing source/test files named in the failure report or TEST_REVIEW; '
+                                   'on turn 2 immediately batch ALL fixes via `edit_file` (or `write_file` for short files <= 120 lines — NEVER edit via `bash` and NEVER claim a file is fixed without calling `edit_file`/`write_file`); '
+                                   'on turn 3 run ONLY the failing test command(s) ONCE in one combined `bash` call (e.g. `npx vitest run && npx playwright test --reporter=line`, never re-running without editing code first — the driver automatically reruns the complete suite after this pass); '
+                                   'on turn 4 call `write_file` to write `.uncle/workflow/repair-notes-investigation.md` concisely and stop.')
+        messages[-1]['content'] += ('\n\n[Repair execution rule: ZERO prose/tracing before tool calls! Turn 1 batch `read_file` on failing source + test files; '
+                                    'Turn 2 batch ALL `edit_file`/`write_file` fixes with no preamble; Turn 3 run failing test command(s) ONCE; '
+                                    'Turn 4 call `write_file` on `.uncle/workflow/repair-notes-investigation.md` and stop. Never repeat bash commands without editing code first!]')
     elif stage_name_0.startswith('preflight-worker-'):
         messages[0]['content'] += (' Do NOT copy the repo to `/tmp` or run full test suites. Run at most ONE quick read-only version check if needed, then write your concise JSON packet and stop.')
     elif stage_name_0.startswith('execute-checklist-worker-'):
@@ -1504,6 +1511,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     pending_json = None
     from self_hosted_performance import ACTIVE, REPLAY
     learned = ACTIVE.get()
+    if stage_name_0 in ('repair', 'repair-investigate') and learned.enabled:
+        learned.threshold = max(learned.threshold, min(turn_limit, 8192))
     ledger = learned.ledger
 
     def gate():
@@ -1683,12 +1692,20 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     test_bash_ran = False
     test_nudged = False
     bash_without_write = 0
-    for turn_number in range(0 if schema_first else turns):
+    bash_cmd_since_write = {}
+    edit_fail_by_path = {}
+    seen_file_hashes = {}
+    turns_since_real_write = 0
+    repair_test_turns = 0
+    effective_turns = turns
+    if stage_name in ('repair', 'repair-investigate') and _small_brief and not os.environ.get('WORKFLOW_REPAIR_MAX_TURNS'):
+        effective_turns = min(turns, max(10, int(round(10 * _req_scale))))
+    for turn_number in range(0 if schema_first else effective_turns):
         # Tell the model when its budget is nearly spent.  A repair stage ran all of its
         # 40 turns probing and ended with an empty message, so the file the driver needs was
         # never written and the run stopped; a model that does not know the end is near
         # keeps investigating.
-        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate', 'requirements-investigate', 'project-plan-stage-duties')
+        nudge_turn = 1 if (stage_name in ('implementation-investigate', 'project-plan-investigate', 'requirements-investigate', 'project-plan-stage-duties', 'repair', 'repair-investigate')
                            or stage_name.startswith(('execute-checklist-worker-', 'implementation-step-', 'tests-'))) else (
                            2 if stage_name.startswith('preflight-worker-') else 5)
         if (not write_nudged and policy.write
@@ -1736,6 +1753,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'that inspects the DOM once AND executes ALL assigned checks in that same browser session, printing compact JSON '
                                  '(NEVER pipe through head/tail/sed and NEVER launch separate scripts per check; if a required element is missing from the DOM, record FAIL immediately instead of retrying). '
                                  'Then call write_file ONCE with the complete JSON packet to the exact delivery path and stop.'})
+            elif stage_name in ('repair', 'repair-investigate'):
+                messages.append({'role': 'user', 'content': 'Stop inspecting or running extra bash probes. '
+                                 'Immediately batch `edit_file` (or `write_file` for short files <= 120 lines) to fix ALL failing source/test files in one turn, '
+                                 'run the failing test command(s) ONCE, then call `write_file` on `.uncle/workflow/repair-notes-investigation.md` and stop.'})
             elif stage_name == 'implementation-investigate':
                 messages.append({'role': 'user', 'content': 'Stop exploring, inspecting workflow internals, or running `npm view` / `mkdir -p` / `find` / `npx playwright --version` (`write_file` creates parent directories automatically). '
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
@@ -1759,7 +1780,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             messages.append({'role': 'user', 'content': 'STOP running read_file/list_dir/bash inspection commands. '
                              'Do NOT inspect .uncle/workflow/ or run `find` again. Call write_file right now in parallel to create package.json '
                              'and the application source files.'})
-        if not warned and turns > 6 and turns - turn_number == 3:
+        if not warned and effective_turns > 6 and effective_turns - turn_number == 3:
             warned = True
             messages.append({'role': 'user', 'content': 'You have 3 tool turns left. Stop investigating now. Use them to produce '
                              'everything this task requires -- write the required file(s) -- then give your final response '
@@ -1883,6 +1904,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         observations = []
         all_stale_reads = True
         dup_action_msg = None
+        force_finish_repair = False
+        turn_made_real_write = False
+        turn_ran_test_bash = False
         for call in calls:
             name = call['function']['name']
             try:
@@ -1916,13 +1940,59 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                     read_cache.begin(identity, 'Read', cached_arguments)
                 except (OSError, ValueError):
                     pass
-            result = run_tool(policy, name, arguments)
+            pre_write_bytes = None
+            pre_write_path = None
+            if name in ('write_file', 'edit_file'):
+                try:
+                    pre_write_path = policy.resolve(arguments.get('path'), True)
+                    if pre_write_path.is_file():
+                        pre_write_bytes = pre_write_path.read_bytes()
+                except (ValueError, TypeError, OSError):
+                    pre_write_path = None
+            pre_edit_suite_skip = False
+            if (name == 'bash' and stage_name in ('repair', 'repair-investigate') and policy.write
+                    and writes_done == 0
+                    and any(tok in str(arguments.get('command', '')) for tok in ('vitest', 'playwright', 'npm test', 'npm run build', 'pytest', 'go test', 'cargo test'))
+                    and ((policy.root / '.uncle/workflow/logs/green-check.log').is_file()
+                         or (policy.root / '.uncle/workflow/green-check.md').is_file())):
+                pre_edit_suite_skip = True
+                result = ('skipped: the driver already ran this verification suite before REPAIR and recorded the exact failures '
+                          'in the failure report / .uncle/workflow/logs/green-check.log. Do NOT re-run tests before editing code — '
+                          'apply your edit_file/write_file fixes first, then run the failing test(s) once to verify.')
+            else:
+                result = run_tool(policy, name, arguments)
             if policy.preflight_violation:
                 raise ValueError(policy.preflight_violation)
             tool_failed = result.startswith('error:') or (
                 name == 'bash' and not result.rstrip().endswith('exit status 0]')
             )
             is_dup_action = False
+            if name in ('write_file', 'edit_file') and not tool_failed and pre_write_path is not None:
+                try:
+                    post_bytes = pre_write_path.read_bytes() if pre_write_path.is_file() else None
+                    if pre_write_bytes is not None and post_bytes == pre_write_bytes:
+                        wpath = str(arguments.get('path', ''))
+                        is_dup_action = True
+                        tool_failed = True
+                        result = ('error: no-op — %s already has that exact identical content on disk. '
+                                  'Do NOT rewrite %s with the same bytes; make an actual different fix or finish now.'
+                                  % (wpath, wpath))
+                        dup_action_msg = ('STOP rewriting %s with identical bytes — it is already unchanged on disk. '
+                                          'Apply a genuinely different fix or write your final deliverable now.' % wpath)
+                    elif post_bytes is not None:
+                        rel_p = pre_write_path.relative_to(policy.root).as_posix()
+                        post_hash = hashlib.sha256(post_bytes).hexdigest()
+                        prior_hashes = seen_file_hashes.setdefault(rel_p, set())
+                        if pre_write_bytes is not None:
+                            prior_hashes.add(hashlib.sha256(pre_write_bytes).hexdigest())
+                        if post_hash in prior_hashes:
+                            is_dup_action = True
+                            result += ('\n[note: %s was reverted to an exact earlier version already tried in this pass — '
+                                       'do NOT oscillate between old versions; apply a genuinely new fix or finish now.]' % rel_p)
+                        else:
+                            prior_hashes.add(post_hash)
+                except (OSError, ValueError):
+                    pass
             args_json = json.dumps(arguments, sort_keys=True)
             args_hash = hashlib.sha256(args_json.encode()).hexdigest()
             res_hash = hashlib.sha256(result.encode()).hexdigest()
@@ -1935,7 +2005,11 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 all_stale_reads = False
                 if not str(arguments.get('path', '')).removeprefix('./').startswith('.uncle/'):
                     writes_done += 1
-                    bash_without_write = 0
+                    if not is_dup_action:
+                        turn_made_real_write = True
+                        bash_without_write = 0
+                        bash_cmd_since_write.clear()
+                edit_fail_by_path.pop(str(arguments.get('path', '')).strip().removeprefix('./'), None)
                 try:
                     written_rel_paths.add(policy.resolve(arguments.get('path'), True).relative_to(policy.root).as_posix())
                 except (ValueError, TypeError, OSError):
@@ -1963,6 +2037,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         set(policy.draft_checks).issubset(policy.drafts) and not policy.draft_errors):
                     result += '\n[validated: required document passed checks — if no other required file remains, stop calling tools and give a brief confirmation now.]'
                     if ((stage_name == 'implementation-investigate' and writes_done > 0 and test_bash_ran)
+                            or (stage_name == 'repair-investigate' and writes_done > 0)
                             or (stage_name == 'project-plan-investigate' and (policy.root / '.gitignore').is_file())
                             or stage_name == 'requirements-investigate'):
                         captured.add(next(iter(policy.draft_checks)))
@@ -2047,18 +2122,35 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                             captured.add('tests-complete-done')
                             if not text:
                                 text = 'Completed tests/mutations/list.mjs.'
-            elif name == 'bash' and not tool_failed:
-                bkey = arguments.get('command', '')
+            if name == 'bash':
+                bkey = str(arguments.get('command', ''))
                 norm_bkey = re.sub(r'\d+', '#', bkey.strip())
-                norm_bash_counts[norm_bkey] = norm_bash_counts.get(norm_bkey, 0) + 1
                 bash_without_write += 1
-                if any(tok in bkey for tok in ('vitest', 'playwright', 'npm test', 'npm run build')):
+                bash_cmd_since_write[norm_bkey] = bash_cmd_since_write.get(norm_bkey, 0) + 1
+                if any(tok in bkey for tok in ('vitest', 'playwright', 'npm test', 'npm run build', 'pytest', 'go test', 'cargo test')):
                     test_bash_ran = True
-                if (stage_name in ('repair', 'repair-investigate') and policy.write
-                        and writes_done == 0 and bash_without_write >= 3):
-                    dup_action_msg = ('STOP running bash commands before fixing the source code (%d bash calls with 0 source edits). '
-                                      'Read the failing source file with read_file if needed and immediately call edit_file on the broken '
-                                      'source file now — do NOT use bash to inspect or patch files.' % bash_without_write)
+                    turn_ran_test_bash = True
+                if stage_name in ('repair', 'repair-investigate') and policy.write:
+                    if writes_done == 0 and bash_without_write >= 2:
+                        dup_action_msg = ('STOP running bash commands before fixing the source code (%d bash calls with 0 source edits). '
+                                          'Read the failing file with read_file if needed and immediately call edit_file/write_file on the broken '
+                                          'file(s) now — do NOT use bash to inspect or patch files.' % bash_without_write)
+                    elif writes_done > 0 and (bash_cmd_since_write[norm_bkey] >= 2 or '[repeated: this exact command already ran' in result):
+                        is_dup_action = True
+                        result = (result[:1500].rstrip() + '\n' if '[repeated:' not in result else '') + (
+                            '[already ran this bash command since your last file edit — do NOT re-run unchanged commands! '
+                            'Either call edit_file/write_file NOW to fix the remaining failure, or call write_file on '
+                            '.uncle/workflow/repair-notes-investigation.md and stop (the driver runs the full suite automatically).]')
+                        dup_action_msg = ('STOP re-running unchanged bash commands after your edits. Either call edit_file/write_file '
+                                          'NOW to fix the remaining failure, or write .uncle/workflow/repair-notes-investigation.md and stop.')
+                        if bash_cmd_since_write[norm_bkey] >= 3:
+                            force_finish_repair = True
+                    elif writes_done > 0 and bash_without_write >= 5:
+                        dup_action_msg = ('You have run %d consecutive bash commands without editing any files. '
+                                          'Stop running bash now and write .uncle/workflow/repair-notes-investigation.md.' % bash_without_write)
+                        force_finish_repair = True
+            if name == 'bash' and not tool_failed:
+                norm_bash_counts[norm_bkey] = norm_bash_counts.get(norm_bkey, 0) + 1
                 if seen_bash.get(bkey) == res_hash:
                     is_dup_action = True
                     result = '[already ran this exact command with identical output; do not repeat it — proceed to the next remaining file or run build & tests now.]'
@@ -2078,6 +2170,10 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                         result += ('\n[note: Playwright tests passed! If `npm run build` and `npm test` also passed, '
                                    'immediately write `.uncle/workflow/implementation-notes-investigation.md` (if not yet written) '
                                    'and stop — do NOT refactor files, re-run passing suites, or run manual defect-injection/mutation scratch copies.]')
+                    elif stage_name in ('repair', 'repair-investigate') and writes_done > 0 and any(t in bkey for t in ('vitest', 'playwright', 'npm test', 'npm run build')):
+                        result += ('\n[note: verification command passed! Once the targeted failing check(s) are verified, '
+                                   'immediately call `write_file` on `.uncle/workflow/repair-notes-investigation.md` and stop — '
+                                   'the driver automatically reruns the complete approved suite.]')
                     elif stage_name.startswith('execute-checklist-worker-') and 'playwright' in bkey.lower():
                         result += ('\n[note: Playwright browser check ran cleanly! Immediately call `write_file` ONCE to your '
                                    'exact delivery packet path with the concise JSON result object (1-2 sentences per field) and stop — '
@@ -2091,6 +2187,15 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
             if tool_failed:
                 fkey = (name, args_hash, res_hash)
                 failed_call_counts[fkey] = failed_call_counts.get(fkey, 0) + 1
+                if name == 'edit_file':
+                    epath = str(arguments.get('path', '')).strip().removeprefix('./')
+                    edit_fail_by_path[epath] = edit_fail_by_path.get(epath, 0) + 1
+                    if edit_fail_by_path[epath] >= 2:
+                        dup_action_msg = (
+                            'STOP retrying edit_file on %s (%d failures — old_string does not match the file on disk). '
+                            'Call write_file to replace %s cleanly in ONE turn (or read_file once if it is a large file).'
+                            % (epath, edit_fail_by_path[epath], epath)
+                        )
                 if failed_call_counts[fkey] >= 2:
                     result += (
                         '\n[note: this exact tool call already failed with the same result; '
@@ -2104,19 +2209,19 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                             % (epath, epath, epath)
                         )
                 if name == 'bash':
-                    failed_bash_res[res_hash] = failed_bash_res.get(res_hash, 0) + 1
+                    norm_fail = re.sub(r'(?:Start at \d+:\d+:\d+|\b\d+(?:\.\d+)?\s*(?:ms|s)\b)', '#', _ANSI_ESCAPE.sub('', result))
+                    fail_res_hash = hashlib.sha256(norm_fail.encode()).hexdigest()
+                    failed_bash_res[fail_res_hash] = failed_bash_res.get(fail_res_hash, 0) + 1
                     if 'Unknown key:' in result:
                         result += ('\n[tip: Playwright `page.keyboard.press()` requires ASCII key names '
                                    "(`'/'`, `'*'`, `'-'`, `'+'`, `'Enter'`, `'Escape'`), never Unicode symbols like `'÷'`/`'×'`/`'−'`.]")
-                    if stage_name == 'implementation-investigate' and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
-                        result += ('\n[tip: fix ALL failing assertions/bugs together in ONE parallel edit_file turn, '
-                                   'then run ONLY the failing suite (`npx vitest run` first, then `npx playwright test --reporter=line` once).]')
-                    if failed_bash_res[res_hash] >= 2:
+                    if stage_name in ('implementation-investigate', 'repair', 'repair-investigate') and any(t in bcmd for t in ('vitest', 'playwright', 'npm test')):
+                        result += ('\n[tip: fix ALL failing assertions/bugs together in ONE parallel edit_file/write_file turn, '
+                                   'then run ONLY the failing suite once.]')
+                    if failed_bash_res[fail_res_hash] >= 2:
                         dup_action_msg = (
                             'STOP: your last bash commands failed with the exact same error output. '
-                            'Read the error carefully and fix the root cause (for Playwright scripts, run from the project root with '
-                            '`node --input-type=module -e "import { chromium } from \'playwright\'; ..."` or `NODE_PATH="$PWD/node_modules" node /tmp/probe.cjs`, '
-                            'NOT bare `import` from `/tmp/*.mjs`). Do NOT retry the same failing script under a new filename.'
+                            'Read the error carefully and fix the root cause in code via edit_file/write_file before running tests again.'
                         )
             if name in ('read_file', 'list_dir', 'grep') or tool_failed or is_dup_action:
                 if is_dup_action:
@@ -2168,6 +2273,30 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 break
         else:
             stale_read_turns = 0
+        if turn_made_real_write:
+            turns_since_real_write = 0
+        elif calls:
+            turns_since_real_write += 1
+        if turn_ran_test_bash and stage_name in ('repair', 'repair-investigate') and writes_done > 0:
+            repair_test_turns += 1
+            if repair_test_turns == 2 and not captured and not dup_action_msg:
+                messages.append({'role': 'user', 'content': 'This was your 2nd test verification run in this repair pass. '
+                                 'If any test failed, read the exact Expected vs Received diff above, apply ONE decisive fix to the exact failing line(s), '
+                                 'then write .uncle/workflow/repair-notes-investigation.md and stop.'})
+            elif repair_test_turns >= 3 and not captured:
+                force_finish_repair = True
+        if (stage_name in ('repair', 'repair-investigate') and policy.write and writes_done > 0
+                and not captured):
+            if turns_since_real_write == 3 and not dup_action_msg:
+                messages.append({'role': 'user', 'content': 'You have spent 3 consecutive turns since your last real file change. '
+                                 'If tests still fail, apply a genuinely different fix via write_file/edit_file NOW; '
+                                 'otherwise call write_file on .uncle/workflow/repair-notes-investigation.md and stop '
+                                 '(the driver automatically runs the complete approved suite next).'})
+            elif turns_since_real_write >= 4:
+                force_finish_repair = True
+        if force_finish_repair:
+            exhausted = True
+            break
         if learned.repeated(observations):
             if not (learned.soft and writes_done > 0):
                 learned.intervene('repeated_tools_without_progress')

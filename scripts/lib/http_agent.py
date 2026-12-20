@@ -21,7 +21,88 @@ import time
 import uuid
 
 import self_hosted_http as transport
-from self_hosted_http import OutputTruncated, add_usage, chat, conforms, constrained_completion
+from self_hosted_http import ContextLengthExceeded, OutputTruncated, add_usage, chat, conforms, constrained_completion
+
+_ANSI_ESCAPE = re.compile(r'\x1b\[[0-9;?]*[a-zA-Z]')
+
+
+def _messages_char_size(messages):
+    total = 0
+    for m in messages:
+        content = m.get('content')
+        if isinstance(content, str):
+            total += len(content)
+        for tc in m.get('tool_calls') or ():
+            fn = tc.get('function') or {}
+            total += len(str(fn.get('arguments') or ''))
+    return total
+
+
+def _compact_messages(messages, keep_recent=6, max_tool_chars=500, aggressive=False):
+    """Shrink older tool outputs (and superseded file reads) in-place to keep
+    multi-turn agent loops like repair-investigate well inside the server's
+    context window. Always preserves messages[0] (system), messages[1] (initial
+    task prompt), and the most recent `keep_recent` messages verbatim."""
+    cutoff = len(messages) - keep_recent
+    if cutoff <= 2:
+        return False
+    # Map tool_call_id -> (tool_name, path) and find the latest index touching each path
+    # so older superseded read_file results can be dropped cleanly.
+    call_meta = {}
+    last_touch_for_path = {}
+    for idx, msg in enumerate(messages):
+        for tc in msg.get('tool_calls') or ():
+            fn = tc.get('function') or {}
+            tname = fn.get('name', '')
+            raw_args = fn.get('arguments') or '{}'
+            tpath = ''
+            try:
+                parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                if isinstance(parsed, dict) and isinstance(parsed.get('path'), str):
+                    tpath = parsed['path'].strip().removeprefix('./')
+            except ValueError:
+                pass
+            call_meta[tc.get('id', '')] = (tname, tpath)
+            if tpath and tname in ('read_file', 'write_file', 'edit_file'):
+                last_touch_for_path[tpath] = idx
+
+    changed = False
+    head = 120 if aggressive else 280
+    tail = 80 if aggressive else 180
+    for idx in range(2, cutoff):
+        msg = messages[idx]
+        role = msg.get('role')
+        if role == 'tool':
+            content = msg.get('content')
+            if not isinstance(content, str):
+                continue
+            tname, tpath = call_meta.get(msg.get('tool_call_id', ''), ('', ''))
+            if tname == 'read_file' and tpath and last_touch_for_path.get(tpath, -1) > idx and len(content) > 160:
+                msg['content'] = '[compacted superseded read_file of %s (%d chars) — re-read or modified later]' % (
+                    tpath, len(content))
+                changed = True
+                continue
+            if len(content) > max_tool_chars:
+                msg['content'] = (content[:head].rstrip()
+                                  + '\n[... compacted earlier %s output (%d chars) ...]\n' % (tname or 'tool', len(content))
+                                  + content[-tail:].lstrip())
+                changed = True
+        elif aggressive and role == 'assistant' and msg.get('tool_calls'):
+            for tc in msg.get('tool_calls') or ():
+                fn = tc.get('function') or {}
+                if fn.get('name') in ('write_file', 'edit_file'):
+                    raw_args = fn.get('arguments')
+                    if isinstance(raw_args, str) and len(raw_args) > 400:
+                        try:
+                            parsed = json.loads(raw_args)
+                            if isinstance(parsed, dict):
+                                slim = {k: (v if k == 'path' else ('[compacted %d chars]' % len(str(v))))
+                                        for k, v in parsed.items()}
+                                fn['arguments'] = json.dumps(slim)
+                                changed = True
+                        except ValueError:
+                            pass
+    return changed
 
 def strip_thinking(text, trim=True):
     """Drop a reasoning model's <think>...</think> preamble from its message content.
@@ -346,9 +427,13 @@ def _bash(policy, command, timeout):
             finish_check(child)
             policy.shell_children.append(child)
         log.seek(0)
-        output = log.read().decode('utf-8', errors='replace')
-    if len(output) > OUTPUT_LIMIT:
-        output = output[:OUTPUT_LIMIT // 2] + '\n[... output truncated ...]\n' + output[-OUTPUT_LIMIT // 2:]
+        output = _ANSI_ESCAPE.sub('', log.read().decode('utf-8', errors='replace'))
+    cur_stage = os.environ.get('UNCLE_STATUS_STAGE', '')
+    cap = 8_000 if cur_stage in ('repair', 'repair-investigate') else OUTPUT_LIMIT
+    if len(output) > cap:
+        head_n = cap // 4 if cur_stage in ('repair', 'repair-investigate') else cap // 2
+        tail_n = cap - head_n
+        output = output[:head_n] + '\n[... output truncated (%d chars) ...]\n' % len(output) + output[-tail_n:]
     return '%s\n[%s]' % (output.rstrip(), 'timed out after %ds' % timeout if timed_out else 'exit status %d' % status)
 
 
@@ -418,8 +503,15 @@ def run_tool(policy, name, arguments):
             policy.observe_input(path, raw)
             lines = raw[:READ_LIMIT].decode('utf-8', errors='replace').splitlines()
             start = max(int(arguments.get('offset') or 0), 0)
-            count = int(arguments.get('limit') or 2000)
-            return '\n'.join('%d\t%s' % (n, text) for n, text in enumerate(lines[start:start + count], start + 1))
+            in_repair = os.environ.get('UNCLE_STATUS_STAGE', '') in ('repair', 'repair-investigate')
+            default_lines = 250 if in_repair else 2000
+            count = int(arguments.get('limit') or default_lines)
+            sliced = '\n'.join('%d\t%s' % (n, text) for n, text in enumerate(lines[start:start + count], start + 1))
+            if in_repair and len(lines) > start + count:
+                sliced += '\n[... truncated at %d/%d lines; pass offset/limit to read another slice ...]' % (start + count, len(lines))
+            elif in_repair and len(sliced) > 12_000:
+                sliced = sliced[:4_000] + '\n[... truncated (%d chars); pass offset/limit for a narrower slice ...]\n' % len(sliced) + sliced[-6_000:]
+            return sliced
         if name == 'list_dir':
             path = policy.resolve(arguments.get('path'))
             if not path.is_dir():
@@ -1388,6 +1480,15 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                    f'Write ONLY your lane\'s concise test files{_u_cap} AND `.uncle/workflow/tests/lane-*.files`/`lane-*.md` in ONE parallel `write_file` batch, then stop.')
         if _small_brief:
             messages[-1]['content'] += f'\n\n[Execution rule: write ~{_u_cnt} crisp tests + lane-*.files/md in ONE parallel batch on turn 1 (~{_tok(900, 2600)} tokens total, no read_file/bash).]'
+    elif stage_name_0 in ('repair', 'repair-investigate'):
+        messages[0]['content'] += (' Keep context lean and fix fast — write ZERO analysis prose or step-by-step tracing before tool calls! '
+                                   'On turn 1 use `read_file` (NOT `bash`) to read ONLY the failing source file(s) and failing test file(s) named in the repair brief/TEST_REVIEW; '
+                                   'on turn 2 immediately emit `edit_file` tool calls with NO preamble commentary to fix the broken source file(s) (NEVER edit via `bash` and NEVER claim a file is fixed without calling `edit_file`/`write_file`); '
+                                   'on turn 3 run ONLY the failing test command(s) once with concise output (e.g. `npx vitest run` / `npx playwright test --reporter=line`); '
+                                   'once green, write `.uncle/workflow/repair-notes-investigation.md` concisely and stop.')
+        messages[-1]['content'] += ('\n\n[Repair execution rule: ZERO prose/tracing before tool calls! Turn 1 `read_file` failing source + test files; '
+                                    'Turn 2 immediately call `edit_file` with no preamble; Turn 3 run failing tests once; '
+                                    'Turn 4 write `.uncle/workflow/repair-notes-investigation.md`. Do NOT spin in `bash` without calling `edit_file`!]')
     elif stage_name_0.startswith('preflight-worker-'):
         messages[0]['content'] += (' Do NOT copy the repo to `/tmp` or run full test suites. Run at most ONE quick read-only version check if needed, then write your concise JSON packet and stop.')
     elif stage_name_0.startswith('execute-checklist-worker-'):
@@ -1429,13 +1530,39 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         if cached is not None:
             REPLAY.set(None)
             return dict(cached, _reused=True)
+        # Proactively compact older tool outputs when conversation history grows large so
+        # multi-turn stages (especially repair-investigate) never blow a 32K-64K context window.
+        default_compact = 75_000 if stage_name_0 in ('repair', 'repair-investigate') else 110_000
+        try:
+            compact_threshold = int(os.environ.get('WORKFLOW_SELF_HOSTED_COMPACT_CHARS', str(default_compact)))
+        except ValueError:
+            compact_threshold = default_compact
+        if compact_threshold > 0 and _messages_char_size(messages) > compact_threshold:
+            _compact_messages(messages, keep_recent=6, max_tool_chars=500, aggressive=False)
+        active_limit = turn_limit
+        overflow_retries = 0
         while True:
             gate()
             try:
                 budget = min(timeout, max(1, deadline - time.monotonic()))
                 if interruptible:
-                    return interruptible_chat(stage, values, messages, offered_tools, turn_limit, effort, budget)
-                return chat(values, messages, offered_tools, turn_limit, effort, budget)
+                    return interruptible_chat(stage, values, messages, offered_tools, active_limit, effort, budget)
+                return chat(values, messages, offered_tools, active_limit, effort, budget)
+            except ContextLengthExceeded:
+                overflow_retries += 1
+                if overflow_retries == 1:
+                    compacted = _compact_messages(messages, keep_recent=4, max_tool_chars=240, aggressive=True)
+                    next_limit = min(active_limit, 4096)
+                    if compacted or next_limit < active_limit:
+                        active_limit = next_limit
+                        continue
+                elif overflow_retries == 2:
+                    compacted = _compact_messages(messages, keep_recent=2, max_tool_chars=120, aggressive=True)
+                    next_limit = min(active_limit, 2048)
+                    if compacted or next_limit < active_limit:
+                        active_limit = next_limit
+                        continue
+                raise
             except transport.StreamStopped as error:
                 requests += 1
                 record_turn(request_group, requests, {}, error.usage, 'early_stop:' + error.reason)
@@ -1555,6 +1682,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     hard_write_nudged = False
     test_bash_ran = False
     test_nudged = False
+    bash_without_write = 0
     for turn_number in range(0 if schema_first else turns):
         # Tell the model when its budget is nearly spent.  A repair stage ran all of its
         # 40 turns probing and ended with an empty message, so the file the driver needs was
@@ -1807,6 +1935,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 all_stale_reads = False
                 if not str(arguments.get('path', '')).removeprefix('./').startswith('.uncle/'):
                     writes_done += 1
+                    bash_without_write = 0
                 try:
                     written_rel_paths.add(policy.resolve(arguments.get('path'), True).relative_to(policy.root).as_posix())
                 except (ValueError, TypeError, OSError):
@@ -1922,8 +2051,14 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                 bkey = arguments.get('command', '')
                 norm_bkey = re.sub(r'\d+', '#', bkey.strip())
                 norm_bash_counts[norm_bkey] = norm_bash_counts.get(norm_bkey, 0) + 1
+                bash_without_write += 1
                 if any(tok in bkey for tok in ('vitest', 'playwright', 'npm test', 'npm run build')):
                     test_bash_ran = True
+                if (stage_name in ('repair', 'repair-investigate') and policy.write
+                        and writes_done == 0 and bash_without_write >= 3):
+                    dup_action_msg = ('STOP running bash commands before fixing the source code (%d bash calls with 0 source edits). '
+                                      'Read the failing source file with read_file if needed and immediately call edit_file on the broken '
+                                      'source file now — do NOT use bash to inspect or patch files.' % bash_without_write)
                 if seen_bash.get(bkey) == res_hash:
                     is_dup_action = True
                     result = '[already ran this exact command with identical output; do not repeat it — proceed to the next remaining file or run build & tests now.]'

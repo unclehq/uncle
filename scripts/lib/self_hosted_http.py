@@ -861,6 +861,19 @@ class OutputTruncated(ValueError):
     """The model reached the output limit: the response is a fragment."""
 
 
+class ContextLengthExceeded(ValueError):
+    """The server rejected the request because prompt + max_tokens exceeded its context window."""
+
+
+def _is_context_overflow(error):
+    if getattr(error, 'code', None) != 400:
+        return False
+    detail = _error_detail(error).lower()
+    return any(tok in detail for tok in (
+        'context_length_exceeded', 'context capacity', 'maximum context length',
+        'context window', 'too many tokens', 'exceeds the maximum context'))
+
+
 def _no_answer(timeout, limit):
     return ValueError('The model server did not answer within %d seconds (max_tokens %d). It is probably stuck in a '
                       'runaway generation or overloaded; check its load. Limits: WORKFLOW_SELF_HOSTED_REQUEST_SECONDS, '
@@ -1723,7 +1736,12 @@ def conforms(value, schema, path='$'):
 
 
 def chat(values, messages, tools, limit, effort=None, timeout=3600):
-    """One tool-capable turn; None means the server rejected tool calling."""
+    """One tool-capable turn; None means the server rejected tool calling.
+
+    Raises ContextLengthExceeded when the server rejects prompt + max_tokens as
+    exceeding its context window (after stepping down max_tokens), so callers can
+    compact conversation history instead of misdiagnosing tool-calling support.
+    """
     body = {'model': values['model'], 'messages': messages, 'max_tokens': limit, 'stream': False}
     body.update(sampling(values))
     if tools:
@@ -1731,20 +1749,29 @@ def chat(values, messages, tools, limit, effort=None, timeout=3600):
     effort = reasoning_effort(values, effort)
     if effort:
         body['reasoning_effort'] = effort
-    try:
-        data = compatible_post(values, body, timeout)
-        for choice in data.get('choices', []):
-            choice['message'] = clean_message(choice['message'])
-        return data
-    except HTTPError as error:
-        if error.code not in REJECTED:
-            stop = _spending_stop(error)
-            if stop is not None:
-                raise stop from None
-            raise ValueError('Model API request failed (HTTP %d%s); check the Base URL, API key and model'
-                             % (error.code, _server_reason(error))) from None
-        global last_rejection
-        last_rejection = 'HTTP %d%s' % (error.code, _server_reason(error))
-    except TimeoutError:
-        raise _no_answer(timeout, limit) from None
-    return None
+    while True:
+        try:
+            data = compatible_post(values, body, timeout)
+            for choice in data.get('choices', []):
+                choice['message'] = clean_message(choice['message'])
+            return data
+        except HTTPError as error:
+            if _is_context_overflow(error):
+                cur_max = body.get('max_tokens')
+                if isinstance(cur_max, int) and cur_max > 2048:
+                    next_max = max(2048, cur_max // 2)
+                    if next_max < cur_max:
+                        body = dict(body, max_tokens=next_max)
+                        continue
+                raise ContextLengthExceeded('HTTP %d%s' % (error.code, _server_reason(error))) from None
+            if error.code not in REJECTED:
+                stop = _spending_stop(error)
+                if stop is not None:
+                    raise stop from None
+                raise ValueError('Model API request failed (HTTP %d%s); check the Base URL, API key and model'
+                                 % (error.code, _server_reason(error))) from None
+            global last_rejection
+            last_rejection = 'HTTP %d%s' % (error.code, _server_reason(error))
+            return None
+        except TimeoutError:
+            raise _no_answer(timeout, limit) from None

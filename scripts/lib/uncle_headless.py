@@ -484,8 +484,17 @@ def _stream(proc, env, root, attended, out, err, stdin_fd, start, received,
     rc = proc.returncode
     # The driver stops its own preview server when it exits, so a completed build is left with nothing showing the result.
     after = []
+    desktop_launched = False
     if classify_exit(rc, received[0] if received else 0, completed) == 0:
         after = preview.finish()
+        try:
+            import desktop_launch
+            desktop_lines = desktop_launch.launch_if_local_desktop(root, env=env)
+            if desktop_lines:
+                after = list(after) + list(desktop_lines)
+                desktop_launched = any("launched" in line for line in desktop_lines)
+        except Exception as exc:  # best effort; never mask a completed build
+            err.write("uncle --noui: desktop preview error: %s\n" % exc)
     final = _scan_announcements(root, watch, env) + after
     launch = _launch_line(root, watch)
     if launch:
@@ -497,7 +506,7 @@ def _stream(proc, env, root, attended, out, err, stdin_fd, start, received,
     if finished:
         out.write("\n".join(finished) + "\n")
         out.flush()
-    if desktop_decision and attended:
+    if desktop_decision and attended and not desktop_launched:
         _record_skipped(root, err)
     code = classify_exit(rc, received[0] if received else 0, completed)
     if rc not in (0, None) and not received:

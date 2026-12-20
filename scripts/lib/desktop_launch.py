@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -140,8 +141,24 @@ def detect(root):
     scripts = pkg.get('scripts') if pkg else None
     scripts = scripts if isinstance(scripts, dict) else {}
     if framework == 'electron':
+        # Honor .uncle/launch.json when it specifies a valid command list.
+        try:
+            manifest = json.loads((Path(root) / '.uncle' / 'launch.json').read_text())
+            if (isinstance(manifest, dict) and manifest.get('kind') == 'command'
+                    and isinstance(manifest.get('command'), list) and manifest['command']
+                    and all(isinstance(x, str) and x for x in manifest['command'])):
+                cmd = list(manifest['command'])
+                return _result(framework, command=cmd, candidates=[cmd], warning=warning)
+        except (OSError, ValueError):
+            pass
         has_start, has_dev = 'start' in scripts, 'dev' in scripts
         if has_start and has_dev:
+            start_s = str(scripts.get('start', '')).lower()
+            dev_s = str(scripts.get('dev', '')).lower()
+            if 'electron' in start_s and 'electron' not in dev_s:
+                return _result(framework, command=['npm', 'start'], candidates=[['npm', 'start']], warning=warning)
+            if 'electron' in dev_s and 'electron' not in start_s:
+                return _result(framework, command=['npm', 'run', 'dev'], candidates=[['npm', 'run', 'dev']], warning=warning)
             return _result(framework, candidates=[['npm', 'start'], ['npm', 'run', 'dev']],
                            reason='both start and dev scripts exist', warning=warning)
         if has_start:
@@ -411,3 +428,48 @@ class DesktopLaunch:
             except Exception:
                 pass
         self._remove_pid()
+
+
+def _runtime_ready(root, framework):
+    """True when the detected desktop runtime binary is actually installed locally."""
+    root = Path(root)
+    if framework == 'electron':
+        return (root / 'node_modules' / '.bin' / 'electron').exists() or bool(shutil.which('electron'))
+    if framework == 'tauri':
+        return (root / 'node_modules' / '.bin' / 'tauri').exists() or bool(shutil.which('cargo'))
+    return False
+
+
+def launch_if_local_desktop(root, env=None):
+    """Display a built desktop app (Electron/Tauri) when running locally on a user's laptop/desktop.
+
+    Returns announcement lines (empty list when not a desktop app, opted out, hosted, or headless).
+    """
+    env = os.environ if env is None else env
+    if env.get('UNCLE_HOSTED') == '1' or opted_out(env):
+        return []
+    info = detect(root)
+    framework = info.get('framework')
+    if framework not in ('electron', 'tauri'):
+        return []
+    if not _runtime_ready(root, framework):
+        return []
+    reason = headless_reason(env)
+    if reason:
+        record(root, 'skipped', reason=reason, framework=framework, command=info.get('command'))
+        return ['Desktop app: skipped launching %s app (%s)\n' % (framework, reason)]
+    argv = info.get('command')
+    if not argv:
+        record(root, 'skipped', reason=info.get('reason') or 'ambiguous launch command',
+               framework=framework, candidates=info.get('candidates'))
+        return ['Desktop app: detected %s app but could not resolve a single launch command (%s)\n'
+                % (framework, info.get('reason') or 'ambiguous')]
+    live = live_pid_info(root)
+    if live:
+        return ['Desktop app: %s app already running (pid %s)\n' % (framework, live.get('pid'))]
+    launcher = DesktopLaunch(root, argv, framework=framework)
+    launcher.start(wait=True)
+    if launcher.status == 'launched' and launcher.process is not None:
+        return ['Desktop app: launched %s app (pid %d); stop it earlier with: kill %d\n'
+                % (framework, launcher.process.pid, launcher.process.pid)]
+    return ['Desktop app: %s\n' % (launcher.message or 'could not launch desktop app')]

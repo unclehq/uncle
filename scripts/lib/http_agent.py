@@ -1445,8 +1445,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                       '(2) give non-submit buttons `type="button"` and blur them on click (and call `e.preventDefault()` on mapped `keydown` events, especially `Enter`) so keyboard `Enter` never double-triggers a focused button; '
                       '(3) copy the EXACT `font-family`, palette colors, and `:root` CSS custom properties from the plan/MODULE_INTERFACES verbatim into your stylesheet, applying page-level `background-image` and `font-family` on `body`, `#root`, and the primary app container, and using the declared palette hexes as explicit solid `background-color`/`color` on primary surfaces and control groups; '
                       '(4) check state-transition and edge-case handlers (resetting/overwriting input after an operator or result, `Backspace`/delete editing the displayed value even after an evaluation rather than silently no-oping, and error recovery) against the plan\'s stated behaviors. '
-                      'If you own `vite.config.*`, keep unit tests scoped via `test: { include: [\'tests/**/*.test.{js,jsx,ts,tsx}\'], environment: \'jsdom\' }` and do NOT reference a `setupFiles` path unless that file is created; '
-                      'if you own `playwright.config.*`, set `testDir: \'./tests\'` and `testMatch: \'**/*.spec.{js,ts}\'`. Then stop immediately.')
+                      'If you own `vite.config.*`, keep unit tests scoped via `test: { include: [\'tests/**/*.test.{js,jsx,ts,tsx}\'], environment: \'jsdom\' }` and do NOT reference a `setupFiles` path unless that file is created (include `@sveltejs/vite-plugin-svelte` for Svelte or `@vitejs/plugin-react` for React); '
+                      'if you own `playwright.config.*`, set `testDir: \'./tests\'` and `testMatch: \'**/*.spec.{js,ts}\'`. '
+                      'For Electron desktop apps: set `package.json` `"main"` to the Electron main entry and `"scripts": { "start": "electron ." }`, write `.uncle/launch.json` as `{"kind": "command", "command": ["npm", "start"]}`, and create the `BrowserWindow` with `show: true` loading the local `index.html` cleanly. Then stop immediately.')
         messages[0]['content'] += _impl_note
         if _small_brief:
             messages[-1]['content'] += f'\n\n[Execution rule: write all owned files in ONE turn (~{_tok(1350, 3800)} tokens total), matching exact MODULE_INTERFACES exports/selectors and plan font-family/palette.]'
@@ -1459,7 +1460,9 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
         _h_cap = f' (~{_tok(850, 2200)} tokens total)' if _small_brief else ''
         messages[0]['content'] += (' The plan and MODULE_INTERFACES are ALREADY EMBEDDED in this prompt — do NOT call `read_file`, `grep`, `glob`, or `bash`! '
                                    f'On turn 1, in ONE parallel `write_file` batch{_h_cap}, write the test-runner config and shared helpers directly under `tests/` '
-                                   '(for Playwright web apps, include `playwright.config.js` with `timeout: 8000`, `expect: { timeout: 3000 }`, `testDir: \'./tests\'`, `testMatch: \'**/*.spec.js\'`, `use: { baseURL: \'http://127.0.0.1:5173\' }`, `webServer: { command: \'npx vite --host 127.0.0.1 --port 5173 --strictPort\', url: \'http://127.0.0.1:5173\', reuseExistingServer: true }`, plus a minimal `tests/setup.js` if referenced), '
+                                   '(for Vite web apps using Playwright, include `playwright.config.js` with `timeout: 8000`, `expect: { timeout: 3000 }`, `testDir: \'./tests\'`, `testMatch: \'**/*.spec.js\'`, `use: { baseURL: \'http://127.0.0.1:5173\' }`, `webServer: { command: \'npx vite --host 127.0.0.1 --port 5173 --strictPort\', url: \'http://127.0.0.1:5173\', reuseExistingServer: true }`; '
+                                   'for static/jQuery non-Vite web apps, serve with a tiny Node HTTP static server or the plan\'s `webServer.command` on `127.0.0.1:5173`; '
+                                   'for Electron desktop apps, omit `webServer` in `playwright.config.js` and launch Electron in tests via `import { _electron as electron } from \'@playwright/test\'` with `electron.launch({ args: [\'.\'] })`), '
                                    'along with `.uncle/workflow/tests/lane-harness.files` and `lane-harness.md`, then stop.')
         if _small_brief:
             messages[-1]['content'] += f'\n\n[Execution rule: write ONLY playwright.config.js + tiny tests/helpers.js (~25 lines) + lane-harness.files + lane-harness.md in ONE parallel batch on turn 1 (~{_tok(700, 2000)} tokens total, no read_file/bash).]'
@@ -1499,7 +1502,7 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
     elif stage_name_0.startswith('preflight-worker-'):
         messages[0]['content'] += (' Do NOT copy the repo to `/tmp` or run full test suites. Run at most ONE quick read-only version check if needed, then write your concise JSON packet and stop.')
     elif stage_name_0.startswith('execute-checklist-worker-'):
-        messages[0]['content'] += (' Do NOT inspect source files. On turn 1, run ONE compact Playwright heredoc script checking ALL assigned check IDs in one browser session (`page.setDefaultTimeout(3000)`), then write your concise JSON packet (~350-550 tokens, 1 short factual sentence per field, zero filler) on turn 2 and stop.')
+        messages[0]['content'] += (' Do NOT inspect source files. On turn 1, run ONE compact Playwright heredoc script checking ALL assigned check IDs in one session (`page.setDefaultTimeout(3000)`; for a desktop Electron app with no driver-supplied HTTP URL, use `const { _electron } = require(\'playwright\'); const app = await _electron.launch({ args: [\'.\'] }); const page = await app.firstWindow(); ... await app.close();`), then write your concise JSON packet (~350-550 tokens, 1 short factual sentence per field, zero filler) on turn 2 and stop.')
     elif '-review-worker-' in stage_name_0 or stage_name_0 in ('final-audit', 'final-audit-investigate'):
         messages[0]['content'] += (' Keep findings concise and proportional to the build (1 short sentence per field, zero filler) and deliver the final JSON directly on turn 1 when evidence is supplied.')
     steered, requests, nudged, text = [], 0, False, ''
@@ -1762,8 +1765,8 @@ def _run_agent(values, prompt, policy, limit, turns, usage, final_schema, final_
                                  'You already have the approved plan — immediately create ALL required files (config, source, tests, and `.uncle/launch.json`) '
                                  'in 2 parallel batches of 5-6 concise write_file calls per turn (do NOT write 1 file per turn). Stick strictly to the files and features in the plan '
                                  '(keep each module lean — 40-80 lines — and do NOT invent unrequested features or extra helper modules), '
-                                 'ensure stylesheets are imported in `src/main.jsx`, render repeated button/control lists via `.map(...)` so every button label matches its handler and no control is omitted, ensure every imported symbol exists, '
-                                 'in React `useEffect(..., [])` keyboard listeners use `useReducer` `dispatch` or functional `setState(prev => ...)` (never capture stale state!), '
+                                 'ensure stylesheets are imported or linked in the app entry point, render repeated button/control lists consistently so every button label matches its handler and no control is omitted, ensure every imported symbol exists, '
+                                 'if using React `useEffect(..., [])` keyboard listeners use `useReducer` `dispatch` or functional `setState(prev => ...)` (never capture stale state!), '
                                  'import `@testing-library/jest-dom` if using jest-dom matchers, call `event.preventDefault()` on `/` keydown, '
                                  'set `test: { include: [\'**/*.test.{js,jsx,ts,tsx}\'] }` in `vite.config.js`/`vitest.config.js` so Vitest never collects Playwright `*.spec.*` files, '
                                  'ALWAYS create `playwright.config.js` in your first batch (with `webServer`, `timeout: 5000`, `expect: { timeout: 2000 }`), '

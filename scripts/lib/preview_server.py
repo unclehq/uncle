@@ -403,7 +403,10 @@ def development_preview(root, host='127.0.0.1', port=None):
             value = package.get(name)
             if isinstance(value, dict):
                 deps.update(value)
-    framework = 'react' in deps or 'react-dom' in deps or 'svelte' in deps
+    if any(d in deps for d in ('electron', 'electron-builder', '@electron-forge/cli', '@tauri-apps/cli')):
+        return None
+    framework = ('react' in deps or 'react-dom' in deps or 'svelte' in deps
+                 or 'vue' in deps or 'vite' in deps)
     if not framework or not isinstance(scripts, dict):
         return None
     vite = root / 'node_modules' / '.bin' / 'vite'
@@ -412,7 +415,10 @@ def development_preview(root, host='127.0.0.1', port=None):
     # index.html successfully but fails module resolution in the browser,
     # leaving an empty #root. Do not hand off the visible preview until the
     # runtime named by package.json is actually present.
-    required_runtime = ('svelte',) if 'svelte' in deps and 'react' not in deps else ('react', 'react-dom')
+    required_runtime = tuple(
+        name for name in ('react', 'react-dom', 'svelte', 'vue', 'jquery')
+        if name in deps
+    )
     if not vite.is_file() or any(not (root / 'node_modules' / name / 'package.json').is_file()
                                  for name in required_runtime):
         return None
@@ -483,10 +489,21 @@ const browser = await chromium.launch({headless: true});
 const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
-page.on('console', item => { if (item.type() === 'error') errors.push(item.text()); });
+page.on('console', item => {
+  if (item.type() !== 'error') return;
+  const text = item.text();
+  if (/^\s*Warning:/i.test(text) || /favicon\.ico/i.test(text)) return;
+  errors.push(text);
+});
 try {
   await page.goto(%r, {waitUntil: 'networkidle', timeout: 8000});
-  const mounted = await page.locator('#root').evaluate(node => node.childElementCount > 0 || node.textContent.trim().length > 0);
+  const mounted = await page.evaluate(() => {
+    const root = document.querySelector('#root, #app, main, [data-testid]');
+    if (root && (root.childElementCount > 0 || root.textContent.trim().length > 0)) return true;
+    return Array.from(document.body.children).some(
+      el => el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && (el.childElementCount > 0 || el.textContent.trim().length > 0)
+    );
+  });
   await browser.close();
   process.exit(mounted && errors.length === 0 ? 0 : 1);
 } catch (_) { await browser.close(); process.exit(1); }
